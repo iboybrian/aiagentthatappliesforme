@@ -1,0 +1,13 @@
+# This repo is public. Personal data never gets committed.
+resumes/
+resumepdf/
+*.pdf
+candidate_facts.*
+data/
+*.db
+*.sqlite*
+.env
+.browser-profile/
+recon/out/
+__pycache__/
+.venv/
