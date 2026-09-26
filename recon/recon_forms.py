@@ -30,6 +30,9 @@ from playwright.sync_api import sync_playwright
 
 OUT = Path(__file__).parent / "out"
 
+# Headless Chromium announces itself as "HeadlessChrome", which Cloudflare blocks outright.
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+
 KNOWN_ATS = {
     "greenhouse.io": "greenhouse",
     "lever.co": "lever",
@@ -193,6 +196,14 @@ def summarize(url, final_url, frames):
     }
 
 
+def snap(page, path):
+    # Screenshots wait on web fonts; a blocked font CDN would hang forever.
+    try:
+        page.screenshot(path=str(path), full_page=True, timeout=15000)
+    except Exception as e:
+        print(f"   screenshot skipped: {str(e)[:80]}", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("urls", nargs="+")
@@ -209,9 +220,9 @@ def main():
         if args.executable:
             launch["executable_path"] = args.executable
         if args.profile:
-            ctx = p.chromium.launch_persistent_context(args.profile, **launch)
+            ctx = p.chromium.launch_persistent_context(args.profile, user_agent=UA, **launch)
         else:
-            ctx = p.chromium.launch(**launch).new_context()
+            ctx = p.chromium.launch(**launch).new_context(user_agent=UA)
         page = ctx.new_page()
 
         for url in args.urls:
@@ -240,9 +251,9 @@ def main():
                         frames2 = scan_page(target)
                         report["after_apply"] = summarize(url, target.url, frames2)
                         report["frames_after_apply"] = frames2
-                        target.screenshot(path=str(OUT / f"{slug}_after_apply.png"), full_page=True)
+                        snap(target, OUT / f"{slug}_after_apply.png")
 
-                page.screenshot(path=str(OUT / f"{slug}.png"), full_page=True)
+                snap(page, OUT / f"{slug}.png")
             except Exception as e:
                 report = {"input_url": url, "error": str(e)[:500]}
 
