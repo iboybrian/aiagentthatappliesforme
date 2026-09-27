@@ -1,35 +1,183 @@
-# Recon findings (2026-09-26, round 1)
+# Recon findings
 
-Run from a cloud container (datacenter IP). Home-PC behavior may differ,
-especially for Cloudflare checks.
+Run from a cloud container (datacenter IP, US-region). Home-PC behavior may
+differ, especially Cloudflare/bot-detection checks, which tend to trust
+residential IPs more.
 
-## Per board
+## Round 2 update (2026-09-27): real ATS forms inspected
 
-| Board | Discovery source | Where Apply goes | Login to apply | Bot protection seen |
-|---|---|---|---|---|
-| We Work Remotely | HTML listing pages | External ATS (Sticker Mule posting -> `jobs.ashbyhq.com`) | No | Cloudflare challenge on some posting pages from a cloud IP; plain curl always blocked |
-| GetOnBrd | Public JSON API `getonbrd.com/api/v0/...` (has `remote_modality`, `countries`, salary) | Native form `www.getonbrd.com/jobs/<slug>/applications/new` | Yes (not yet inspected) | Page bundles `SafeInvisibleReCAPTCHA` |
-| Himalayas | Public JSON API `himalayas.app/jobs/api` (cursor paging; has `locationRestrictions`, `timezoneRestrictions`, salary) | Himalayas job page, then external ATS (not verified: HTML is behind Cloudflare) | Unknown | Cloudflare 403 on HTML pages from a cloud IP; API is open |
-| BuiltIn | HTML listing pages; job page embeds `Builtin.jobPostInit({...})` JSON with `applyUrl` and `isEasyApply` | `?handler=ApplyRedirect` -> login wall (`applyRequired=true`) for non-Easy-Apply; some postings are native Easy Apply | Yes (BuiltIn account, Google One Tap) | None seen |
-| n8n Community | Discourse JSON `community.n8n.io/c/jobs/13.json`, `/t/<id>.json` | No form. DM, email, public thread reply, or Loom video | Forum account for DM/reply | None |
-| Torre | not reached (`app.torre.ai` blocked) | | | |
-| LatoJobs | not reached (`www.latojobs.com` blocked) | | | |
-| RemoteRocketship | not reached (`www.remoterocketship.com` blocked) | | | |
+### Greenhouse — `job-boards.greenhouse.io/<company>/jobs/<id>` (real Anthropic posting)
 
-ATS form hosts (`jobs.ashbyhq.com`, `boards.greenhouse.io`, `job-boards.greenhouse.io`,
-`jobs.lever.co`, `apply.workable.com`) were still blocked, so no ATS form has been
-inspected yet.
+Fully reachable, no login wall, no CAPTCHA rendered on the form itself
+(reCAPTCHA script is bundled but invisible — likely fires only on suspicious
+submits). 35 fields, 22 required. Confirms nearly every gotcha in your brief:
 
-## Location eligibility (Guatemala-based candidate)
+- **Custom comboboxes, not native `<select>`**: every "Select..." dropdown
+  (specialty, sponsorship, relocation, arbitration agreement, gender, race,
+  veteran status) is a styled div, not a real `<select>`. Needs click-to-open,
+  then click the matching `[role=option]` — my generic recon script mislabels
+  these as blank `input` fields, which is expected; the real filler needs a
+  Greenhouse-specific selector strategy, not a generic one.
+- **Open-ended text questions**: "Why Anthropic?" (hints at 200–400 words),
+  "Additional Information", "What is the address you plan on working from?".
+  These need your facts file + LLM drafting, logged in full in the audit.
+- **A new category your spec didn't name: legal-agreement questions.**
+  "Please read the arbitration agreement... Agreement to Arbitrate*" is a
+  required dropdown gating a legal waiver, separate from a
+  skill/fact/protected-attribute question. **Decision needed:** default to
+  the company's stated default (usually "I agree" — declining often blocks
+  submission entirely), or always route to Telegram like a protected-attribute
+  question? My recommendation: treat any binding legal/policy waiver
+  (arbitration, background-check consent, non-compete acknowledgment) as a
+  Telegram case on first sighting per company, then remember your answer in
+  the facts file — same mechanism as a missing fact, but flagged as
+  "legal", not "missing", in the Telegram message so you know it's not a
+  skip-if-declined situation.
+- **EEO/self-ID section at the bottom**: Gender, Hispanic/Latino, Race,
+  Veteran status, disability status — all optional, all comboboxes with a
+  "Decline to self-identify" option where offered. Per your rule, these are
+  always left to Telegram — confirmed this is a recurring, predictable
+  section (same wording/order across most Greenhouse boards), so the filler
+  can special-case "leave the entire EEO block blank" without ever asking you
+  about it a second time, rather than pausing per-question. Recommend this
+  block never even generates a Telegram ping — it's blank-by-default, not
+  missing-fact.
+- **File upload has extra chooser buttons** (Dropbox, Google Drive, "Enter
+  manually" paste-text) beside the plain file input. The filler should only
+  ever use the native file input via Playwright's `set_input_files` on your
+  local resume PDF — never touch the Dropbox/Google Drive pickers (those are
+  OAuth flows we should never automate).
 
-- Himalayas, newest 300 jobs, all categories: 51% US and/or Canada only, 43% other
-  specific countries only, 6% no restriction, 0% listing Guatemala or a LatAm region.
-- GetOnBrd, 336 recent jobs across data/AI/devops/programming: 17% `fully_remote`
-  (open anywhere), 29% `remote_local` (remote inside one country), rest hybrid/on-site.
-- BuiltIn "remote" postings often say "Hiring Remotely in <US city>", meaning US only.
+### Lever — `jobs.lever.co/<company>/<id>/apply` (real Ro Health posting)
+
+Reachable, no login wall. 19 fields, 7 required, native `<select>` elements
+(a real dropdown, easier than Greenhouse's). **No CAPTCHA widget rendered
+on-page** for this posting, despite hCaptcha/reCAPTCHA scripts being bundled
+defensively — meaning Lever's CAPTCHA is likely invisible/behavior-scored and
+may only trigger a visible challenge after a submit attempt looks
+bot-like. Practical takeaway for the filler: don't rule Lever out up front,
+but check for a challenge iframe appearing immediately after clicking
+Submit, and if one appears, treat it exactly like your CAPTCHA rule — pause,
+screenshot, Telegram, don't attempt to solve. Standard fields: name, email,
+phone, current company, LinkedIn/GitHub/portfolio URLs, sponsorship
+(free text, not a toggle), expected compensation (free text), specialty
+(native select), then the same EEO block (Gender/Race/Veteran, all
+optional selects with "Decline to self-identify").
+
+### Ashby — blocked
+
+`jobs.ashbyhq.com` itself loads, but the page never renders — it fetches
+data from `app.ashbyhq.com` and static assets from `cdn.ashbyprd.com`, both
+denied by the network policy. Add both to unblock. (This confirms Ashby is a
+JS SPA fetching its own posting content client-side, unlike Greenhouse/Lever
+which render more server-side.)
+
+### Workable — not yet confirmed
+
+`apply.workable.com` itself responds but I couldn't find a live posting ID
+in this pass (one guessed ID came back as expired/invalid). Low priority —
+Workable is common but the two other ATSs cover more of your target
+companies' listings so far. Will pick one up opportunistically in v1 dev.
+
+### GetOnBrd — apply form confirmed login-walled
+
+Visiting a posting's `/applications/new` URL immediately redirects to
+`getonbrd.com/webpros/login`, with LinkedIn/Google/GitHub/email sign-in
+options. Confirms: the filler must reuse your own logged-in persistent
+browser profile (from `--profile`), and must never touch the login buttons
+itself. Once logged in, this recon script needs to be re-run against the
+same URL from that profile to see the actual application fields, which are
+still unknown.
+
+### Torre — blocked
+
+`torre.ai/app/search-job` itself loads (it's an SPA shell), but stays on
+skeleton loaders forever because its data API, `search.torre.co`, is denied
+by policy. Add `search.torre.co` (and possibly `bio.torre.co`,
+`arda.torre.co` — Torre splits functionality across several `*.torre.co`
+subdomains; if `search.torre.co` alone isn't enough, I'll report back which
+others get denied).
+
+### LatoJobs — confirmed: link-out aggregator, not a native form
+
+Clicking "Apply" opens an interstitial ("Just 30 seconds before you apply")
+nudging you to create a LatoJobs candidate account, but has a **"Continue to
+[Company] without an account"** link that goes straight to the real posting
+(in the sample case, iFood's own career site). So LatoJobs needs its own
+discovery module (it lists Guatemala and other LatAm countries explicitly —
+best regional fit of any board so far) but the actual apply form is
+whatever ATS the target company uses — same downstream Greenhouse/Lever/etc.
+fillers apply.
+
+### RemoteRocketship — confirmed: apply link is hidden behind forced signup
+
+Worse than LatoJobs: there's no "continue without an account" option. The
+job page shows a modal — "Sign up to apply to this job" — and the actual
+outbound apply link is not present in the page until you create a
+RemoteRocketship account and log in. This means using it at all requires
+creating and maintaining a throwaway login for a service whose core pitch is
+"jobs you won't find elsewhere," which cuts against low-friction, and adds
+one more account to keep credentials for. **Recommendation: drop
+RemoteRocketship from v1.** It adds an account-management burden for a board
+that (based on the sample) skews toward non-remote-eligible listings (the US
+state-specific, non-technical roles like "Service Technician") rather than
+your three tracks.
+
+### n8n Community forum — confirmed: no forms, ever
+
+Discourse JSON API (`community.n8n.io/c/jobs/13.json`,
+`/t/<id>.json`) lists postings cleanly with tags, but every posting in the
+sample asks candidates to apply by DM, email, a public thread reply, or a
+Loom video — never a form. Auto-replying publicly under your name in threads
+with 100+ replies would look like spam and isn't a form-fill task at all.
+**Recommendation: discovery-only in v1** — save matches to SQLite, you apply
+by hand (DM/email/Loom, whichever that posting asks for).
+
+## Round 1 findings (2026-09-26): still valid
+
+- Himalayas and GetOnBrd both expose public JSON APIs with location/salary
+  fields — no scraping needed for discovery on those two.
+- WWR job pages sometimes now show "Create an account to view full job
+  details" instead of an apply link (seen on 2 of 3 sampled postings in round
+  2, vs. 0 of 2 in round 1 — this may be per-listing, e.g. premium/sponsored
+  postings, or a rollout since round 1). The filler needs to treat this as
+  "skip, log as blocked" rather than treating every WWR post as
+  guaranteed-reachable.
+- BuiltIn needs its own account before the apply link resolves (same
+  "requires login" pattern as GetOnBrd/RemoteRocketship, but Easy Apply
+  postings, `isEasyApply: true` in the page's embedded JSON, skip the wall).
+- Headless Chromium's default UA ("HeadlessChrome") gets Cloudflare-blocked;
+  a normal Chrome UA is required everywhere. Full-page screenshots need a
+  timeout in case a font CDN is unreachable.
+
+## Location eligibility (Guatemala-based candidate) — unchanged from round 1
+
+- Himalayas, newest 300 jobs, all categories: 51% US and/or Canada only, 43%
+  other specific countries only, 6% no restriction, 0% listing Guatemala or a
+  LatAm region.
+- GetOnBrd, 336 recent jobs across data/AI/devops/programming: 17%
+  `fully_remote` (open anywhere), 29% `remote_local` (remote inside one
+  country), rest hybrid/on-site.
+- LatoJobs is the one board that explicitly organizes by LatAm country
+  (Guatemala, Brazil, Mexico, Argentina, Colombia, ...) — likely the best
+  eligibility hit rate of the six, though this wasn't measured numerically.
+
+## Still-blocked hosts (need to be added for full round-2 coverage)
+
+```
+app.ashbyhq.com, cdn.ashbyprd.com, search.torre.co
+```
 
 ## Engineering notes
 
-- Headless Chromium's default UA ("HeadlessChrome") gets Cloudflare-blocked; a normal
-  Chrome UA is needed. Python's default urllib UA is also blocked on Himalayas.
-- Full-page screenshots hang when a font CDN is unreachable; use a timeout.
+- Custom "Select..." comboboxes (Greenhouse) need a per-ATS click-then-pick
+  strategy; the generic recon walker correctly flags them as unlabeled inputs
+  — that's a signal to write ATS-specific selectors, not a bug to fix in the
+  generic scanner.
+- File inputs: always use the plain native `<input type=file>` via
+  Playwright's `set_input_files`; ignore Dropbox/Google Drive/paste-text
+  alternatives next to it.
+- EEO/self-identification blocks are near-identical across Greenhouse and
+  Lever postings (Gender, Race/Ethnicity, Veteran status, sometimes
+  disability) — can be hardcoded as "always skip, never ask" rather than
+  triggering a Telegram message every time.
