@@ -84,15 +84,24 @@ in this pass (one guessed ID came back as expired/invalid). Low priority —
 Workable is common but the two other ATSs cover more of your target
 companies' listings so far. Will pick one up opportunistically in v1 dev.
 
-### GetOnBrd — apply form confirmed login-walled
+### GetOnBrd — apply form (step 1 of 3 seen, from a logged-in saved page)
 
-Visiting a posting's `/applications/new` URL immediately redirects to
-`getonbrd.com/webpros/login`, with LinkedIn/Google/GitHub/email sign-in
-options. Confirms: the filler must reuse your own logged-in persistent
-browser profile (from `--profile`), and must never touch the login buttons
-itself. Once logged in, this recon script needs to be re-run against the
-same URL from that profile to see the actual application fields, which are
-still unknown.
+Posting: `/jobs/<slug>/applications/new`. Needs login (otherwise redirects to
+`/webpros/login`). It is a 3-step wizard (`?step=experience`, `?step=basic`,
+preview), a plain multipart POST to `/jobs/<slug>/applications` with a Rails
+CSRF token (`data-turbo="false"`, so a normal page load per step).
+
+Step 1 ("Experiencia"): two rich-text editors, not plain inputs. Each is a
+`<lexxy-editor>` custom element (contenteditable) that mirrors its content into
+a hidden `<input name="job_application[professional_background]">` /
+`[academic_background]`. Limits: professional 300-2000 chars, academic 100-2000.
+Both are **prefilled from the saved GetOnBrd profile** ("we save this field for
+future applications"), so the filler can leave them alone unless the job needs
+something different. A hidden `answers` input suggests employer-written
+questions appear later in the wizard. No CAPTCHA markup on step 1; the job page
+preloads an invisible reCAPTCHA module, probably used on the final submit.
+
+Not seen yet: step 2 ("Información básica"), step 3 (preview + submit).
 
 ### Torre — discovery works via public API; the apply UI is a Flutter canvas app
 
