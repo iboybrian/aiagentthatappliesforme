@@ -64,13 +64,18 @@ phone, current company, LinkedIn/GitHub/portfolio URLs, sponsorship
 (native select), then the same EEO block (Gender/Race/Veteran, all
 optional selects with "Decline to self-identify").
 
-### Ashby — blocked
+### Ashby — `jobs.ashbyhq.com/<company>/<id>/application` (real Sticker Mule posting)
 
-`jobs.ashbyhq.com` itself loads, but the page never renders — it fetches
-data from `app.ashbyhq.com` and static assets from `cdn.ashbyprd.com`, both
-denied by the network policy. Add both to unblock. (This confirms Ashby is a
-JS SPA fetching its own posting content client-side, unlike Greenhouse/Lever
-which render more server-side.)
+Works now that `app.ashbyhq.com` is reachable. The posting page has an
+"Apply for this Job" button that opens `/application`, a client-rendered
+form. 10 fields, 9 required: name, email, resume (native file input), location
+(plain text, not an autocomplete), and company-specific open-text questions
+(here: "What agents would you recommend building for Sticker Mule?", "What
+agents have you built?", a code-sample link, a GitHub link). reCAPTCHA script is
+bundled but nothing visible. No login. Plain inputs, so this is the easiest
+filler of the three so far. The catch is the custom questions: Ashby forms are
+mostly company-written essays, so they hit the facts file and LLM path hard,
+and a required GitHub/code-sample link you don't have is a Telegram case.
 
 ### Workable — not yet confirmed
 
@@ -89,14 +94,24 @@ itself. Once logged in, this recon script needs to be re-run against the
 same URL from that profile to see the actual application fields, which are
 still unknown.
 
-### Torre — blocked
+### Torre — discovery works via public API; the apply UI is a Flutter canvas app
 
-`torre.ai/app/search-job` itself loads (it's an SPA shell), but stays on
-skeleton loaders forever because its data API, `search.torre.co`, is denied
-by policy. Add `search.torre.co` (and possibly `bio.torre.co`,
-`arda.torre.co` — Torre splits functionality across several `*.torre.co`
-subdomains; if `search.torre.co` alone isn't enough, I'll report back which
-others get denied).
+- **Discovery:** `POST https://search.torre.co/opportunities/_search` is public
+  and returned 2,616 remote results for "data analyst". Each result carries
+  `remote`, `compensation`, `deadline`, `status`, `skills`, `questions`,
+  `quickApply` and, for outside jobs, `externalApplicationUrl`.
+- **Stale listings:** two of three sample results had a `deadline` in the past
+  (2026-03-04) while `status` still said `open`. Discovery has to filter on
+  `deadline` itself.
+- **Jobs with `externalApplicationUrl`:** discovery only; the apply happens on
+  the company's ATS, so the Greenhouse/Lever/Ashby fillers handle them.
+- **Native Torre apply (`quickApply`):** the web app at `torre.ai/app/...` is
+  Flutter (CanvasKit). It draws to a canvas, so there are no DOM inputs to
+  select. Playwright can only drive it through Flutter's accessibility tree
+  (the "Enable accessibility" placeholder), which is fragile and untested here.
+  Also needs your login. Treat native Torre apply as the most automation-hostile
+  piece of the whole project: v1 does discovery only, and the native apply is a
+  v2 experiment once the rest works.
 
 ### LatoJobs — confirmed: link-out aggregator, not a native form
 
@@ -162,11 +177,9 @@ by hand (DM/email/Loom, whichever that posting asks for).
   (Guatemala, Brazil, Mexico, Argentina, Colombia, ...) — likely the best
   eligibility hit rate of the six, though this wasn't measured numerically.
 
-## Still-blocked hosts (need to be added for full round-2 coverage)
+## Network
 
-```
-app.ashbyhq.com, cdn.ashbyprd.com, search.torre.co
-```
+All hosts needed so far are now allowed. Still denied and not needed: `boards.greenhouse.io` (old Greenhouse host; `job-boards.greenhouse.io` is the current one).
 
 ## Engineering notes
 
