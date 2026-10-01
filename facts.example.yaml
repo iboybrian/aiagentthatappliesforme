@@ -1,0 +1,99 @@
+# Template for candidate_facts.yaml (the real file is git-ignored; keep it on the runner PC).
+#
+# Rule for the whole bot: an answer may only come from this file. If a form
+# asks for something that isn't here, the application pauses and asks you on
+# Telegram, and your reply is written back into `learned:` below.
+#
+# Every fact carries `source` so a wrong answer can be traced to where it came
+# from. Put only things you can defend in an interview. TODO means "fill in".
+
+identity:
+  full_name: TODO
+  email: TODO
+  phone: TODO            # with country code, e.g. +502 ...
+  city: TODO
+  country: Guatemala
+  timezone: America/Guatemala   # UTC-6, no daylight saving
+  linkedin: TODO
+  github: TODO           # if empty, forms that require one go to Telegram
+  portfolio: TODO
+
+work_authorization:
+  # Honest answers; these drive "authorized to work in X?" questions.
+  can_work_remote_as_contractor_or_eor: true
+  needs_visa_sponsorship_to_relocate: TODO   # only if the role requires relocation
+  authorized_to_work_in:      # list countries where you can legally work without sponsorship
+    - Guatemala
+  open_to_relocation: false
+
+experience_years:           # numbers the forms ask for
+  automation: 6
+  ai: 3
+  agentic_workflows: 3
+  # Add any other skill you want the bot to claim, one line each. A skill not
+  # listed here is treated as "no verified experience" and goes to Telegram.
+  # sql: TODO
+  # python: TODO
+  # power_bi: TODO
+
+employment:
+  - company: Danone
+    title: Demand Planning Coordinator / BI Senior Partner
+    start: 2022-01
+    end: 2025-01
+    bullets:
+      - TODO verified bullet, with a number if you have one
+  - company: Krispy Kreme / Pronto
+    title: Demand Planner / Business Intelligence Specialist
+    start: 2025-01
+    end: 2025-11
+    bullets: [TODO]
+  # Add Office Depot analytics work, SLC Trade, TELUS, and the freelance
+  # AI-automation work, each with dates that match your CVs.
+
+projects:
+  - name: Sofía
+    summary: WhatsApp veterinary receptionist
+    stack: [TODO]
+    outcome: TODO         # what it actually did, in your words
+  - name: CV-intake automation
+    summary: TODO
+    stack: [TODO]
+    outcome: TODO
+
+education:
+  - degree: Ingeniería Mecánica Industrial
+    school: Universidad de San Carlos de Guatemala
+    years: 2017-2023
+  # certifications go here too
+
+salary:
+  currency: USD
+  floor_per_month: 2500
+  # If a posting states a range: anchor inside it. Go toward the low-to-mid end
+  # when `known_gaps` shows a real gap for that role, never the top.
+  known_gaps:             # things a posting may want that you do NOT have
+    - transportation / logistics systems
+    # add more as you notice them
+
+availability:
+  start: TODO             # e.g. "2 weeks" or "immediately"
+  hours_overlap: "Canada/US time zones"
+  employment_types: [contractor, EOR]
+
+# Demographic / protected-attribute questions. The bot NEVER infers these.
+# Only the entries below are answered; every other such question is left blank
+# (if optional) or sent to Telegram (if required).
+eeo:
+  hispanic_or_latino: "Yes"     # confirmed by Brian 2026-10-01
+  # gender, race, veteran status, disability, age, religion, sexual
+  # orientation: intentionally absent. Do not add without deciding it yourself.
+
+# Legal waivers (arbitration agreements, background-check consent, etc.).
+# Asked once per company on Telegram, then remembered here.
+legal_waivers: {}
+# Example:  acme: {arbitration_agreement: "agree"}
+
+# Written by the bot when you answer a Telegram question. Keyed by a
+# normalized form of the question. Review it now and then.
+learned: {}

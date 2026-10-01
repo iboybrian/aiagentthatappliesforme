@@ -1,0 +1,165 @@
+"""SQLite schema and helpers. The audit trail lives here.
+
+Every submitted application records company, title, board, resume used, fit
+score, timestamp and each answer with where it came from. Nothing else is
+needed to reconstruct what went out under Brian's name.
+"""
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY,
+    board TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    apply_url TEXT,
+    ats TEXT,
+    title TEXT NOT NULL,
+    company TEXT,
+    location_raw TEXT,
+    remote_modality TEXT,
+    salary_min REAL, salary_max REAL, salary_currency TEXT, salary_period TEXT,
+    posted_at TEXT, deadline TEXT,
+    description TEXT,
+    discovered_at TEXT NOT NULL,
+    -- new | skipped | queued | submitted | paused | failed | blocked
+    status TEXT NOT NULL DEFAULT 'new',
+    skip_reason TEXT,
+    UNIQUE (board, external_id)
+);
+
+CREATE TABLE IF NOT EXISTS scores (
+    job_id INTEGER NOT NULL REFERENCES jobs(id),
+    resume_key TEXT NOT NULL,
+    score INTEGER NOT NULL,
+    rationale TEXT,
+    scored_at TEXT NOT NULL,
+    PRIMARY KEY (job_id, resume_key)
+);
+
+CREATE TABLE IF NOT EXISTS applications (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL REFERENCES jobs(id),
+    resume_used TEXT NOT NULL,
+    fit_score INTEGER NOT NULL,
+    mode TEXT NOT NULL,              -- dry_run | live
+    status TEXT NOT NULL,            -- filled | submitted | paused | failed
+    started_at TEXT NOT NULL,
+    submitted_at TEXT,
+    screenshot_path TEXT,
+    error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS application_answers (
+    id INTEGER PRIMARY KEY,
+    application_id INTEGER NOT NULL REFERENCES applications(id),
+    field_label TEXT NOT NULL,
+    answer TEXT,
+    -- facts | facts_llm | rule | telegram | left_blank
+    source TEXT NOT NULL,
+    fact_ref TEXT                    -- path of the facts-file entry that backs it
+);
+
+CREATE TABLE IF NOT EXISTS pending_questions (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL REFERENCES jobs(id),
+    application_id INTEGER REFERENCES applications(id),
+    kind TEXT NOT NULL,              -- missing_fact | legal | captcha | other
+    field_label TEXT,
+    prompt TEXT NOT NULL,
+    options_json TEXT,
+    created_at TEXT NOT NULL,
+    telegram_message_id TEXT,
+    answered_at TEXT,
+    answer TEXT
+);
+"""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def connect(path: str | Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def add_job(conn, **job) -> int | None:
+    """Insert a discovered job. Returns the new id, or None if already known."""
+    cols = ["board", "external_id", "url", "title"]
+    missing = [c for c in cols if not job.get(c)]
+    if missing:
+        raise ValueError(f"add_job missing {missing}")
+    job.setdefault("discovered_at", now())
+    keys = list(job)
+    cur = conn.execute(
+        f"INSERT OR IGNORE INTO jobs ({', '.join(keys)}) VALUES ({', '.join('?' * len(keys))})",
+        [job[k] for k in keys],
+    )
+    conn.commit()
+    return cur.lastrowid if cur.rowcount else None
+
+
+def skip_job(conn, job_id: int, reason: str) -> None:
+    conn.execute("UPDATE jobs SET status='skipped', skip_reason=? WHERE id=?", (reason, job_id))
+    conn.commit()
+
+
+def record_scores(conn, job_id: int, scores: dict[str, tuple[int, str]]) -> None:
+    for resume_key, (score, why) in scores.items():
+        conn.execute(
+            "INSERT OR REPLACE INTO scores VALUES (?,?,?,?,?)",
+            (job_id, resume_key, score, why, now()),
+        )
+    conn.commit()
+
+
+def start_application(conn, job_id: int, resume_used: str, fit_score: int, mode: str) -> int:
+    if mode not in ("dry_run", "live"):
+        raise ValueError(mode)
+    cur = conn.execute(
+        "INSERT INTO applications (job_id, resume_used, fit_score, mode, status, started_at) "
+        "VALUES (?,?,?,?, 'filled', ?)",
+        (job_id, resume_used, fit_score, mode, now()),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def log_answer(conn, application_id: int, label: str, answer, source: str, fact_ref: str | None = None) -> None:
+    if source not in ("facts", "facts_llm", "rule", "telegram", "left_blank"):
+        raise ValueError(source)
+    conn.execute(
+        "INSERT INTO application_answers (application_id, field_label, answer, source, fact_ref) VALUES (?,?,?,?,?)",
+        (application_id, label, None if answer is None else str(answer), source, fact_ref),
+    )
+    conn.commit()
+
+
+def mark_submitted(conn, application_id: int) -> None:
+    conn.execute("UPDATE applications SET status='submitted', submitted_at=? WHERE id=?", (now(), application_id))
+    conn.execute(
+        "UPDATE jobs SET status='submitted' WHERE id=(SELECT job_id FROM applications WHERE id=?)",
+        (application_id,),
+    )
+    conn.commit()
+
+
+def ask_user(conn, job_id: int, kind: str, prompt: str, field_label: str | None = None,
+             options: list[str] | None = None, application_id: int | None = None) -> int:
+    cur = conn.execute(
+        "INSERT INTO pending_questions (job_id, application_id, kind, field_label, prompt, options_json, created_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (job_id, application_id, kind, field_label, prompt, json.dumps(options) if options else None, now()),
+    )
+    conn.execute("UPDATE jobs SET status='paused' WHERE id=?", (job_id,))
+    conn.commit()
+    return cur.lastrowid
