@@ -84,24 +84,41 @@ in this pass (one guessed ID came back as expired/invalid). Low priority —
 Workable is common but the two other ATSs cover more of your target
 companies' listings so far. Will pick one up opportunistically in v1 dev.
 
-### GetOnBrd — apply form (step 1 of 3 seen, from a logged-in saved page)
+### GetOnBrd — apply wizard (steps 1-2 of 3 seen, from logged-in saved pages)
 
 Posting: `/jobs/<slug>/applications/new`. Needs login (otherwise redirects to
-`/webpros/login`). It is a 3-step wizard (`?step=experience`, `?step=basic`,
-preview), a plain multipart POST to `/jobs/<slug>/applications` with a Rails
-CSRF token (`data-turbo="false"`, so a normal page load per step).
+`/webpros/login`). 3-step wizard: Experiencia, Información básica, Vista previa.
+Plain multipart POSTs with a Rails CSRF token (`data-turbo="false"`, full page
+load per step). **Clicking "Siguiente" on step 1 creates a draft application**
+(step 2's form action carries an application id), so recon and shadow-mode runs
+leave drafts behind unless the filler cleans up or reuses them.
 
-Step 1 ("Experiencia"): two rich-text editors, not plain inputs. Each is a
-`<lexxy-editor>` custom element (contenteditable) that mirrors its content into
-a hidden `<input name="job_application[professional_background]">` /
-`[academic_background]`. Limits: professional 300-2000 chars, academic 100-2000.
-Both are **prefilled from the saved GetOnBrd profile** ("we save this field for
-future applications"), so the filler can leave them alone unless the job needs
-something different. A hidden `answers` input suggests employer-written
-questions appear later in the wizard. No CAPTCHA markup on step 1; the job page
-preloads an invisible reCAPTCHA module, probably used on the final submit.
+Step 1 (`?step=experience`): two rich-text editors (`<lexxy-editor>`,
+contenteditable) mirrored into hidden inputs `job_application[professional_background]`
+(300-2000 chars) and `[academic_background]` (100-2000). Both come **prefilled
+from the saved GetOnBrd profile**, so the filler normally just advances.
 
-Not seen yet: step 2 ("Información básica"), step 3 (preview + submit).
+Step 2 (`step=basic`):
+- `job_application[resume_id]` (required, native `<select>`): picks from CVs
+  already uploaded to the GetOnBrd profile. Brian's profile has three; none is
+  the demand-planning CV. A new file can be uploaded in a modal
+  (`resume[file]`, pdf/doc/docx/rtf/txt, max 5MB). **The modal also has two
+  checkboxes, "use as my default CV" and "update my profile with this CV".
+  Both change the profile and must stay unchecked.**
+- `job_application[expected_salary]` (required, `type=number`): USD per month,
+  `step=50`, `max=50000`, plus `data-max-salary="4200.0"` which looks like the
+  posting's own ceiling. A stepper-style number input, so `fill()` works but
+  the value must be a multiple of 50 (2500 qualifies).
+- `job_application[reason_to_apply]` (required textarea, 50-1000 chars):
+  company-specific ("why Niuro?"). Needs the job description plus facts; the
+  riskiest field for invented claims.
+- `webpro[visible_for_companies]` checkbox: profile privacy setting; never touch.
+- Hidden `answers` input again, empty here: employer questions apparently
+  appear only on some postings.
+- No CAPTCHA markup on steps 1-2. Submit button: "Siguiente: Revisar y enviar".
+
+Not seen: step 3 (preview + final submit). The "Tus postulaciones" page is a
+plain list.
 
 ### Torre — discovery works via public API; the apply UI is a Flutter canvas app
 
