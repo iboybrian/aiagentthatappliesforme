@@ -1,0 +1,43 @@
+import json
+import time
+import urllib.error
+import urllib.request
+
+# Cloudflare-fronted sites reject Python's default user agent.
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+           "Accept": "application/json"}
+
+FLOOR_USD_MONTH = 2500
+MAX_AGE_DAYS = 30
+# Guatemala is UTC-6 with no DST. The target is Canada/US overlap, so accept
+# postings that pin hours anywhere from Pacific (-8, with slack) to Atlantic (-3).
+TZ_OK = range(-9, -2)
+
+
+def get_json(url: str, retries: int = 3, pause: float = 0.8):
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers=HEADERS)
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.load(r)
+            time.sleep(pause)
+            return data
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 502, 503) and attempt < retries - 1:
+                time.sleep(2 ** (attempt + 1))
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt < retries - 1:
+                time.sleep(2 ** (attempt + 1))
+                continue
+            raise
+
+
+def monthly_usd(lo, hi, period, currency):
+    """Top of the posted range as USD/month, or None if it can't be told."""
+    top = hi or lo
+    if not top or (currency and currency.upper() != "USD"):
+        return None
+    factor = {"hourly": 173.0, "daily": 21.0, "weekly": 4.33, "monthly": 1.0, "annual": 1 / 12, "yearly": 1 / 12}.get((period or "").lower())
+    return top * factor if factor else None
