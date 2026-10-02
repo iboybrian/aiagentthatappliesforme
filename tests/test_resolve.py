@@ -73,6 +73,11 @@ PAGES = {
     "/solving": b"<html><head><title>Just a moment...</title></head><body><h1>Performing security verification</h1>"
                 b"<script>setTimeout(function(){document.title='Job';document.body.innerHTML="
                 b"'<a href=\\'https://jobs.lever.co/acme/1/apply\\'>Apply Now</a>';},2500)</script></body></html>",
+    "/challenge-es": "<html><head><title>Un momento…</title></head><body><h1>Realizando verificación de seguridad</h1>"
+                     "<p>Verifica que eres humano</p></body></html>".encode(),
+    "/challenge-dom": b"<html><head><title>Job</title><script>window._cf_chl_opt={cvId:1}</script></head><body><p>Loading</p></body></html>",
+    "/spanish-job": "<html><head><title>Analista de datos</title></head><body><p>Espere un momento, por favor.</p>"
+                    "<a href='https://jobs.lever.co/acme/1/apply'>Apply Now</a></body></html>".encode(),
     "/none": b"<html><body><p>No button here</p></body></html>",
     "/wall": b'<html><body><button onclick="document.body.innerText=\'Sign up to apply\'">Apply</button></body></html>',
 }
@@ -153,3 +158,15 @@ def test_waits_for_a_person_to_solve_the_check(server, browser_ctx):
     ctx, page = browser_ctx
     dest, note = resolve.resolve_url(ctx, page, server + "/solving", wait=0.2, human_wait=15, out=lambda *_: None)
     assert dest == "https://jobs.lever.co/acme/1/apply" and note == "direct link"
+
+
+def test_challenge_detected_in_spanish_and_by_markup_but_not_on_normal_pages(server, browser_ctx):
+    ctx, page = browser_ctx
+    for path in ("/challenge-es", "/challenge-dom"):
+        page.goto(server + path)
+        assert resolve.is_challenge(page), path
+    page.goto(server + "/spanish-job")
+    assert not resolve.is_challenge(page)
+    assert resolve.resolve_url(ctx, page, server + "/challenge-es", wait=0.2, human_wait=0) == (None, "captcha")
+    dest, _ = resolve.resolve_url(ctx, page, server + "/spanish-job", wait=0.2)
+    assert dest == "https://jobs.lever.co/acme/1/apply"

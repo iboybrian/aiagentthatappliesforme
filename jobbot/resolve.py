@@ -19,17 +19,26 @@ from playwright.sync_api import sync_playwright
 from jobbot import ats, db
 from jobbot.browser import launch
 
-CHALLENGE = re.compile(r"performing security verification|verify you are human|just a moment|checking your browser", re.I)
+# Cloudflare shows its check in the browser's language, so match the title in several languages,
+# and also look for markup that only the challenge page has (language independent).
+CHALLENGE_TITLE = re.compile(r"^\s*(just a moment|un momento|um momento|un instant|einen moment|un attimo)", re.I)
+CHALLENGE_BODY = re.compile(
+    r"performing security verification|verify you are human|checking your browser|"
+    r"realizando verificaci[oó]n de seguridad|verifica que eres (un )?humano|verificando que eres (un )?humano|"
+    r"verifique se voc[eê] [eé] humano|v[eé]rifiez que vous [eê]tes humain|v[eé]rification de s[eé]curit[eé]|"
+    r"best[aä]tigen sie, dass sie ein mensch|sicherheits[uü]berpr[uü]fung", re.I)
+CHALLENGE_DOM = "() => !!(window._cf_chl_opt || document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running'))"
 APPLY = re.compile(r"^\s*(easy\s+|quick\s+)?apply\b|apply\s+(now|for|here|on)", re.I)
 
 
 def is_challenge(page) -> bool:
     """Cloudflare-style human check. The bot never touches it; a person solves it."""
     try:
-        text = page.title() + " " + page.inner_text("body", timeout=2000)[:1500]
+        if page.evaluate(CHALLENGE_DOM):
+            return True
+        return bool(CHALLENGE_TITLE.search(page.title()) or CHALLENGE_BODY.search(page.inner_text("body", timeout=2000)[:1500]))
     except Exception:
         return False
-    return bool(CHALLENGE.search(text))
 
 
 def wait_for_human(page, seconds: float, out=print) -> bool:
