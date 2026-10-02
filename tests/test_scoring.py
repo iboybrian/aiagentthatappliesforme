@@ -8,9 +8,10 @@ from jobbot import db, resumes, score, scoring
 RES = {k: f"resume text for {k}" for k in resumes.RESUMES}
 
 
-def reply(d, stop="end_turn"):
-    usage = NS(input_tokens=100, output_tokens=50, cache_read_input_tokens=80)
-    return NS(content=[NS(type="text", text=json.dumps(d))], stop_reason=stop, usage=usage)
+def reply(d, finish="stop", text=None):
+    usage = NS(prompt_tokens=100, completion_tokens=50, prompt_cache_hit_tokens=80)
+    body = json.dumps(d) if text is None else text
+    return NS(choices=[NS(message=NS(content=body), finish_reason=finish)], usage=usage)
 
 
 def scores(dp, da, ai, blockers=()):
@@ -20,9 +21,11 @@ def scores(dp, da, ai, blockers=()):
 
 
 class FakeClient:
+    """Shaped like openai.OpenAI: client.chat.completions.create(...)."""
+
     def __init__(self, *replies):
         self.replies, self.calls = list(replies), []
-        self.messages = NS(create=self._create)
+        self.chat = NS(completions=NS(create=self._create))
 
     def _create(self, **kw):
         self.calls.append(kw)
@@ -56,11 +59,23 @@ def test_threshold_is_inclusive_at_60(conn):
     assert t["queued"] == 1
 
 
-def test_bad_reply_leaves_job_new_for_retry(conn):
-    bad = NS(content=[NS(type="text", text="not json")], stop_reason="end_turn", usage=NS(input_tokens=1, output_tokens=1))
-    t = score.run(conn, FakeClient(bad, RuntimeError("boom"), reply(scores(70, 0, 0))), RES, out=lambda *_: None)
+def test_unreadable_reply_is_retried_once(conn):
+    client = FakeClient(reply(None, text="not json"), reply(scores(70, 0, 0)), reply(scores(0, 0, 0)), reply(scores(0, 0, 0)))
+    t = score.run(conn, client, RES, limit=2, out=lambda *_: None)
+    assert t["errors"] == 0 and t["queued"] == 1 and t["skipped"] == 1
+    assert len(client.calls) == 3
+
+
+def test_job_stays_new_when_both_attempts_fail(conn):
+    client = FakeClient(reply(None, text=""), reply(None, text="{"), RuntimeError("boom"), reply(scores(70, 0, 0)))
+    t = score.run(conn, client, RES, limit=3, out=lambda *_: None)
     assert t["errors"] == 2 and t["queued"] == 1
     assert [r[0] for r in conn.execute("SELECT status FROM jobs ORDER BY id")] == ["new", "new", "queued"]
+
+
+def test_cut_off_reply_is_an_error(conn):
+    client = FakeClient(reply(scores(70, 0, 0), finish="length"), reply(scores(70, 0, 0), finish="length"))
+    assert score.run(conn, client, RES, limit=1, out=lambda *_: None)["errors"] == 1
 
 
 def test_incomplete_scores_rejected():
@@ -73,17 +88,23 @@ def test_scores_are_clamped():
     assert r.scores["demand_planning"][0] == 100 and r.scores["data_analyst"][0] == 0
 
 
-def test_request_shape_caches_resumes_and_strips_html(conn):
+def test_request_is_json_mode_with_resumes_in_system_prompt(conn):
     client = FakeClient(reply(scores(70, 0, 0)))
-    score.run(conn, client, RES, limit=1, out=lambda *_: None)
+    score.run(conn, client, RES, limit=1, model="deepseek-chat", out=lambda *_: None)
     kw = client.calls[0]
-    assert kw["system"][0]["cache_control"] == {"type": "ephemeral"}
-    assert "resume text for ai_automation" in kw["system"][0]["text"]
-    assert "Build & run dashboards" in kw["messages"][0]["content"] and "<p>" not in kw["messages"][0]["content"]
-    assert kw["output_config"]["format"]["type"] == "json_schema"
+    assert kw["model"] == "deepseek-chat" and kw["response_format"] == {"type": "json_object"}
+    system, user = kw["messages"][0], kw["messages"][1]
+    assert system["role"] == "system" and "resume text for ai_automation" in system["content"]
+    assert "JSON" in system["content"]  # JSON mode requires the word in the prompt
+    assert "Build & run dashboards" in user["content"] and "<p>" not in user["content"]
+
+
+def test_cached_tokens_are_counted(conn):
+    t = score.run(conn, FakeClient(reply(scores(70, 0, 0))), RES, limit=1, out=lambda *_: None)
+    assert (t["input"], t["output"], t["cache_read"]) == (100, 50, 80)
 
 
 def test_resume_clean_removes_images_and_phones():
     raw = "Name\n\n| ![][image1] | x |\n\nAngel (Danone): \\+502 4753-1079 | Diana: +502 5523-1018\n\n[image1]: <data:image/png;base64,AAAA>\n"
-    out = resumes.clean(raw)
-    assert "base64" not in out and "image1" not in out and "4753" not in out and out.count("[phone]") == 2
+    out = resumes.clean(raw + "\nbrian@example.com")
+    assert "@" not in out and "base64" not in out and "image1" not in out and "4753" not in out and out.count("[phone]") == 2

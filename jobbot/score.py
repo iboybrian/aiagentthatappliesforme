@@ -10,11 +10,12 @@ The rest become 'queued' with all three scores saved.
 import argparse
 import sys
 
-from jobbot import db, resumes, scoring
+from jobbot import db, llm, resumes, scoring
 from jobbot.env import load_env
 
 
-def run(conn, client, resume_texts, limit=30, threshold=scoring.THRESHOLD, model=scoring.MODEL, out=print):
+def run(conn, client, resume_texts, limit=30, threshold=scoring.THRESHOLD, model=None, out=print):
+    model = model or llm.model_name()
     jobs = conn.execute("SELECT * FROM jobs WHERE status='new' ORDER BY id LIMIT ?", (limit,)).fetchall()
     tally = {"queued": 0, "skipped": 0, "errors": 0, "cache_read": 0, "input": 0, "output": 0}
     for job in jobs:
@@ -26,9 +27,9 @@ def run(conn, client, resume_texts, limit=30, threshold=scoring.THRESHOLD, model
             continue
         db.record_scores(conn, job["id"], result.scores)
         key, best = result.best
-        tally["input"] += usage.input_tokens
-        tally["output"] += usage.output_tokens
-        tally["cache_read"] += getattr(usage, "cache_read_input_tokens", 0) or 0
+        tally["input"] += usage.input
+        tally["output"] += usage.output
+        tally["cache_read"] += usage.cached
         if best >= threshold:
             conn.execute("UPDATE jobs SET status='queued' WHERE id=?", (job["id"],))
             conn.commit()
@@ -47,15 +48,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default="data/jobbot.db")
     ap.add_argument("--limit", type=int, default=30)
-    ap.add_argument("--model", default=scoring.MODEL)
+    ap.add_argument("--model", default=None)
     args = ap.parse_args()
     load_env()
-    import os
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        sys.exit("ANTHROPIC_API_KEY not found. Put it in a file named .env in the project folder.")
-    import anthropic
+    try:
+        client = llm.make_client()
+    except llm.LLMError as e:
+        sys.exit(str(e))
     conn = db.connect(args.db)
-    t = run(conn, anthropic.Anthropic(), resumes.load_all(), limit=args.limit, model=args.model)
+    t = run(conn, client, resumes.load_all(), limit=args.limit, model=args.model)
     print(f"\nqueued={t['queued']} skipped={t['skipped']} errors={t['errors']} | tokens in={t['input']} "
           f"cached={t['cache_read']} out={t['output']}")
 

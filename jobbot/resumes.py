@@ -18,6 +18,7 @@ RESUMES = {
 
 _IMAGE_DEF = re.compile(r"^\[image\d+\]:\s*<data:.*$", re.M)
 _IMAGE_REF = re.compile(r"!\[\]\[image\d+\]")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _PHONE = re.compile(r"\\?\+?\d{3}[\s-]?\d{4}[\s-]\d{4}")
 
 
@@ -25,6 +26,7 @@ def clean(text: str) -> str:
     text = _IMAGE_DEF.sub("", text)
     text = _IMAGE_REF.sub("", text)
     text = _PHONE.sub("[phone]", text)
+    text = _EMAIL.sub("[email]", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
