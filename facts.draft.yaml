@@ -1,0 +1,171 @@
+# DRAFT facts file, built from the three CVs (updated demand-planning version
+# used as the base). Copy it to candidate_facts.yaml (git-ignored) and fix it.
+#
+#   copy facts.draft.yaml candidate_facts.yaml
+#
+# Rules the bot follows with this file:
+#   - It only answers from here. Anything missing goes to Telegram.
+#   - Items marked CONFIRM are things I could not verify from the CVs. Until you
+#     confirm them, the bot treats them as missing and asks you instead.
+#   - Contact details and reference phone numbers are NOT in this draft on
+#     purpose. Fill your own in; leave references out (the bot asks if a form
+#     wants them).
+
+identity:
+  full_name: Brian Iboy Ramos
+  email: TODO
+  phone: TODO                # with country code
+  city: TODO
+  country: Guatemala
+  timezone: America/Guatemala   # UTC-6, no daylight saving
+  engineering_college_id: "22,389"    # from the CVs; some forms ask for a license number
+  links:
+    linkedin: TODO
+    github: TODO             # if you have none, forms that require one go to Telegram
+    portfolio: TODO          # the Google Drive portfolio from the AI CV
+    video_intro: TODO
+  languages:
+    - {name: Spanish, level: native}
+    - {name: English, level: advanced}
+    - {name: French, level: basic}
+
+work_authorization:
+  can_work_remote_as_contractor_or_eor: true
+  authorized_to_work_in: [Guatemala]
+  needs_visa_sponsorship_to_relocate: CONFIRM
+  open_to_relocation: CONFIRM
+
+# Years are computed from `since` at run time, so they never go stale.
+# `confirmed: false` means the bot will ask before using the number.
+skills:
+  demand_planning:  {since: 2022-01, source: "Danone, Krispy Kreme", confirmed: true}
+  business_intelligence: {since: 2022-01, source: "Danone BI role", confirmed: true}
+  power_bi:         {since: 2022-01, source: "Danone, Krispy Kreme, Office Depot", confirmed: true}
+  sql:              {since: 2022-01, source: "Danone SQL modernization", confirmed: true}
+  sop:              {since: 2022-01, source: "Danone S&OP meetings", confirmed: true}
+  tableau:          {since: 2026-03, source: "SLC Trade", confirmed: true}
+  python:           {since: CONFIRM, source: "CVs say 'data analysis & automation' but give no start date", confirmed: false}
+  n8n:              {since: 2025-09, source: "freelance", confirmed: true}
+  make_com:         {since: 2025-09, source: "freelance", confirmed: true}
+  claude_code:      {since: 2025-09, source: "freelance + certificate", confirmed: true}
+
+# Numbers you gave me in the first message. CONFIRM before the bot uses them:
+# the CVs show AI-automation work starting 2025-09 (about 1 year), which does not
+# match "3 years AI / 3 years agentic". If the extra years come from automation
+# work at Danone or earlier freelance, give me start dates and the bot will use
+# them. A recruiter will compare the form answer with your CV.
+claimed_years:
+  automation:        {years: 6, confirmed: false}
+  ai:                {years: 3, confirmed: false}
+  agentic_workflows: {years: 3, confirmed: false}
+
+employment:
+  - company: Office Depot
+    title: Analytics and Marketplaces Specialist
+    start: 2026-05
+    end: present
+    bullets:
+      - Owns analytics for a 5-country retail operation (~30 stores, 12,700+ SKUs, ~$45M USD annual sales) for commercial management, buyers and category managers.
+      - Replaced a fully manual Excel reporting process with an automated Python/SQL pipeline and a star-schema Power BI model; multi-country reports refresh in ~25 minutes with near-zero manual work.
+      - Found systemic data-quality issues (duplicate SKU-location keys, missing cost data, cross-country cost inconsistencies) and drove a corrected inventory valuation model.
+      - Built an assortment-gap analysis for express stores (top-selling SKUs missing from their catalog) to inform replenishment.
+      - Launched and manages the company's presence on regional marketplaces (Pacifiko, Kemik): catalog setup, category mapping, sales tracking.
+  - company: SLC Trade
+    title: Models Analyst
+    start: 2026-03
+    end: 2026-04
+    bullets:
+      - Built strategic dashboards for multiple teams with Tableau, Python and AI tools.
+      - Audited and restructured reporting frameworks around business KPIs.
+  - company: Krispy Kreme
+    aka: Pronto            # CONFIRM: your first message said "Krispy Kreme/Pronto"; the CVs only say Krispy Kreme
+    title: Demand Planner / Business Intelligence Specialist
+    start: 2025-01
+    end: 2025-11
+    bullets:
+      - Managed end-to-end supply for all franchise points of sale across the doughnut catalog under tight expiration constraints.
+      - Built demand forecasting models from historical data in Excel and Power BI; adjusted against commercial inputs; tracked forecast vs. actuals.
+      - Improved the sales-to-waste ratio by monitoring short-shelf-life flows and adjusting supply plans.
+      - Designed and maintained BI pipelines for sales and waste reporting (Power BI, Power Query, Power Pivot, SQL).
+  - company: Freelance / Independent
+    title: AI Automation Specialist
+    start: 2025-09
+    end: present
+    bullets:
+      - Designs and deploys AI automation workflows with n8n, Make.com, Antigravity and Claude Code.
+      - Builds AI voicebots and chatbots integrated with business communication channels.
+      - Automates email data extraction, web scraping and business process flows; builds web apps with AI features.
+      - Works with REST APIs and webhooks for Google Cloud, Claude, ChatGPT, Gemini, Meta and Supabase.
+  - company: Danone
+    title: Demand Planning Coordinator / BI Senior Partner
+    start: 2022-01
+    end: 2025-01
+    bullets:
+      - Led demand planning for Guatemala and supported Central America (dairy, plant-based, water).
+      - Built 1-month and 12-month production forecasts; record fill rate with minimal waste despite short shelf life.
+      - Formal Walmart recognition for supplier service excellence (highest fill rate among key suppliers).
+      - Led the Central America BI reporting team: all analytical reporting for commercial management, 5+ markets.
+      - Built reporting in Power BI, Excel, Power Query, Power Pivot and Access; led the SQL modernization initiative.
+      - Designed and ran S&OP meetings with Sales teams and key customers.
+  - company: TELUS International / Allied Global / Innovative Contact Solutions
+    title: Customer Service Representative (English)
+    start: 2018
+    end: 2022
+    bullets:
+      - English-language customer service for Wix, Tracfone and The Children's Place.
+
+# Your first message named these two. The CVs do not describe them, so the
+# bot can mention them only with the details you fill in here.
+projects:
+  - name: Sofía
+    summary: WhatsApp AI receptionist for a veterinary clinic
+    stack: [TODO]
+    outcome: TODO            # what it did, in your words; no numbers you can't defend
+  - name: CV-intake automation
+    summary: TODO
+    stack: [TODO]
+    outcome: TODO
+
+education:
+  - degree: Industrial Mechanical Engineering
+    school: Universidad de San Carlos de Guatemala
+    years: 2017-2023
+    note: Academic Excellence Recognition
+  - degree: Master's in Industrial Management
+    school: Universidad de San Carlos de Guatemala
+    status: in progress (3 of 6 trimesters)
+
+certifications:
+  - Lean Six Sigma Green Belt
+  - ISO 9001 Internal Auditor
+  - Python and SQL for Data Science
+  - Claude Code in Action
+  - Quality in the Supply Chain
+  - Industrial Production Control
+
+salary:
+  currency: USD
+  floor_per_month: 2500
+  # With a posted range, stay inside it and lean low-to-mid when the role needs
+  # something listed here. Never the top of the range with a documented gap.
+  known_gaps:
+    - transportation / logistics systems (TMS, WMS)   # from your first message
+    # add more as you notice them
+
+availability:
+  start: CONFIRM             # e.g. "2 weeks"
+  employment_types: [contractor, EOR, full-time remote]
+  overlap: "Canada/US time zones"
+
+# Demographic and protected-attribute questions. The bot never infers these.
+eeo:
+  hispanic_or_latino: "Yes"  # confirmed by you 2026-10-01
+  # Gender, race, veteran status, disability, age, religion, sexual
+  # orientation: intentionally absent. Optional ones stay blank; required ones
+  # go to Telegram. Add an entry only if you decide to.
+
+# Asked once per company on Telegram, then remembered here.
+legal_waivers: {}
+
+# The bot writes your Telegram answers here, keyed by the question.
+learned: {}
