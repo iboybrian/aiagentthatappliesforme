@@ -6,7 +6,7 @@ imports a provider SDK, so switching provider later touches only this file.
 
 .env settings:
     DEEPSEEK_API_KEY=...                  required
-    LLM_MODEL=deepseek-chat               optional
+    LLM_MODEL=deepseek-flash              optional
     LLM_BASE_URL=https://api.deepseek.com optional
 
 Self-check (lists the models your key can use, then makes one tiny call):
@@ -18,7 +18,7 @@ import sys
 from dataclasses import dataclass
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
-DEFAULT_MODEL = "deepseek-chat"
+DEFAULT_MODEL = "deepseek-flash"
 
 
 class LLMError(Exception):
