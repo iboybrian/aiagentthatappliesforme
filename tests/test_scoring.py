@@ -144,3 +144,16 @@ def test_pdf_fallback_extracts_text(tmp_path):
 def test_missing_resume_has_clear_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="ai_automation"):
         resumes.load_one("ai_automation", tmp_path)
+
+
+def test_clean_survives_split_emoji_and_collapses_spaces():
+    broken = "Award \ud83c\udfc6 and a lone half \ud83d end.   Two   spaces"
+    out = resumes.clean(broken)
+    out.encode("utf-8")  # must not raise
+    assert "\U0001f3c6" in out and "  " not in out
+
+
+def test_line_quality_prefers_prose_over_fragments():
+    fragments = "\n\n".join("word " * 1 for _ in range(30))
+    prose = "Led demand planning for Guatemala while supporting the region.\n" * 5
+    assert resumes.line_quality(prose) > 25 > resumes.line_quality(fragments)
