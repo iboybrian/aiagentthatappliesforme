@@ -52,6 +52,7 @@ def main():
     ap.add_argument("--db", default="data/jobbot.db")
     ap.add_argument("--limit", type=int, default=30)
     ap.add_argument("--model", default=None)
+    ap.add_argument("--threshold", type=int, default=scoring.THRESHOLD)
     args = ap.parse_args()
     load_env()
     try:
@@ -63,7 +64,7 @@ def main():
     if Path(facts.DEFAULT_PATH).exists():
         facts_text = scoring.facts_summary(facts.load())
     print("Experience the scorer will use beyond the CV dates:", facts_text.replace("\n", " ") or "none (only CV dates)")
-    t = run(conn, client, resumes.load_all(), limit=args.limit, model=args.model, facts_text=facts_text)
+    t = run(conn, client, resumes.load_all(), limit=args.limit, model=args.model, facts_text=facts_text, threshold=args.threshold)
     print(f"\nqueued={t['queued']} skipped={t['skipped']} errors={t['errors']} | tokens in={t['input']} "
           f"cached={t['cache_read']} out={t['output']}")
 

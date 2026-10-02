@@ -44,7 +44,7 @@ def make_client():
     return OpenAI(api_key=key, base_url=os.environ.get("LLM_BASE_URL", DEFAULT_BASE_URL), max_retries=3, timeout=120)
 
 
-def complete_json(client, model: str, system: str, user: str, max_tokens: int = 4000):
+def complete_json(client, model: str, system: str, user: str, max_tokens: int = 8000):
     """One JSON-mode call. Returns (text, Usage). Raises LLMError on empty or cut-off replies."""
     resp = client.chat.completions.create(
         model=model,

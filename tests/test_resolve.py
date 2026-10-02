@@ -1,0 +1,117 @@
+import http.server
+import threading
+
+import pytest
+
+from jobbot import ats, db, resolve
+
+
+def test_ats_detect():
+    assert ats.detect("https://job-boards.greenhouse.io/acme/jobs/1") == "greenhouse"
+    assert ats.detect("https://jobs.lever.co/acme/abc/apply") == "lever"
+    assert ats.detect("https://jobs.ashbyhq.com/x/1/application") == "ashby"
+    assert ats.detect("https://acme.wd5.myworkdayjobs.com/en/x") == "workday"
+    assert ats.detect("https://www.linkedin.com/jobs/view/1") == "linkedin"
+    assert ats.detect("https://careers.example.com/job/1") is None
+    assert ats.detect("https://notgreenhouse.io/x") is None
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = db.connect(tmp_path / "t.db")
+    for i in range(5):
+        db.add_job(c, board="himalayas", external_id=str(i), url=f"u{i}", title=f"J{i}", company="Co")
+        c.execute("UPDATE jobs SET status='queued' WHERE id=?", (i + 1,))
+    c.commit()
+    return c
+
+
+def row(conn, i):
+    return conn.execute("SELECT status, ats, apply_url, skip_reason FROM jobs WHERE id=?", (i,)).fetchone()
+
+
+def test_apply_result_supported_unsupported_forbidden_unresolved(conn):
+    assert resolve.apply_result(conn, 1, "https://jobs.lever.co/a/b/apply", "direct link").startswith("OK")
+    assert row(conn, 1)["status"] == "queued" and row(conn, 1)["ats"] == "lever"
+    assert "no filler" in resolve.apply_result(conn, 2, "https://acme.myworkdayjobs.com/x", "clicked")
+    assert row(conn, 2)["status"] == "skipped" and "workday" in row(conn, 2)["skip_reason"]
+    assert "never automated" in resolve.apply_result(conn, 3, "https://www.linkedin.com/jobs/view/9", "clicked")
+    assert row(conn, 3)["status"] == "skipped"
+    assert "SKIPPED" in resolve.apply_result(conn, 4, None, "no Apply button found")
+    assert "not resolved" in row(conn, 4)["skip_reason"]
+    resolve.apply_result(conn, 5, "https://careers.example.com/j", "x")
+    assert "careers.example.com" in row(conn, 5)["skip_reason"]
+
+
+PAGES = {
+    "/direct": b'<html><body><a href="https://jobs.lever.co/acme/123/apply">Apply Now</a></body></html>',
+    "/popup": b'<html><body><button onclick="window.open(\'http://127.0.0.2:{port}/dest\')">Apply for this job</button></body></html>',
+    "/samehost": b'<html><body><a href="/dest" target="_blank">Apply for this job</a></body></html>',
+    "/click": b'<html><body><button onclick="location.href=\'http://127.0.0.2:{port}/dest\'">Apply for this job</button></body></html>',
+    "/dest": b"<html><body>the company's own form</body></html>",
+    "/none": b"<html><body><p>No button here</p></body></html>",
+    "/wall": b'<html><body><button onclick="document.body.innerText=\'Sign up to apply\'">Apply</button></body></html>',
+}
+
+
+@pytest.fixture(scope="module")
+def server():
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            body = PAGES.get(self.path)
+            body = body.replace(b"{port}", str(self.server.server_port).encode()) if body else body
+            self.send_response(200 if body else 404); self.send_header("Content-Type", "text/html"); self.end_headers()
+            self.wfile.write(body or b"")
+    srv = http.server.ThreadingHTTPServer(("0.0.0.0", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}"
+    srv.shutdown()
+
+
+@pytest.fixture
+def browser_ctx(tmp_path, monkeypatch):
+    import os
+    exe = "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
+    if not os.path.exists(exe):
+        pytest.skip("sandbox chromium not available")
+    monkeypatch.setenv("JOBBOT_CHROME_PATH", exe)
+    from playwright.sync_api import sync_playwright
+    from jobbot.browser import launch
+    with sync_playwright() as p:
+        ctx = launch(p, headless=True, profile=str(tmp_path / "prof"))
+        yield ctx, (ctx.pages[0] if ctx.pages else ctx.new_page())
+        ctx.close()
+
+
+def test_resolve_direct_link_without_clicking(server, browser_ctx):
+    ctx, page = browser_ctx
+    dest, note = resolve.resolve_url(ctx, page, server + "/direct", wait=0.2)
+    assert dest == "https://jobs.lever.co/acme/123/apply" and note == "direct link"
+
+
+def test_resolve_click_follows_js_redirect_to_other_host(server, browser_ctx):
+    ctx, page = browser_ctx
+    dest, note = resolve.resolve_url(ctx, page, server + "/click", wait=0.2, timeout=6, retry_after=3)
+    assert dest and dest.startswith("http://127.0.0.2:") and dest.endswith("/dest") and note == "clicked", (dest, note)
+
+
+def test_resolve_popup_tab_is_followed_and_closed(server, browser_ctx):
+    ctx, page = browser_ctx
+    before = len(ctx.pages)
+    dest, note = resolve.resolve_url(ctx, page, server + "/popup", wait=0.2, timeout=8, retry_after=6)
+    assert dest and dest.startswith("http://127.0.0.2:") and note == "clicked", (dest, note)
+    assert len(ctx.pages) == before
+
+
+def test_resolve_same_host_destination_counts_as_a_wall(server, browser_ctx):
+    ctx, page = browser_ctx
+    dest, note = resolve.resolve_url(ctx, page, server + "/samehost", wait=0.2, timeout=2, retry_after=1)
+    assert dest is None and "stayed" in note
+
+
+def test_resolve_no_button_and_wall(server, browser_ctx):
+    ctx, page = browser_ctx
+    assert resolve.resolve_url(ctx, page, server + "/none", wait=0.2) == (None, "no Apply button found")
+    dest, note = resolve.resolve_url(ctx, page, server + "/wall", wait=0.2, timeout=2, retry_after=1)
+    assert dest is None and "stayed" in note

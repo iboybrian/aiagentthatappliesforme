@@ -1,0 +1,32 @@
+"""Recognize which applicant-tracking system a URL belongs to."""
+
+from urllib.parse import urlparse
+
+# host suffix -> ats name
+KNOWN = {
+    "greenhouse.io": "greenhouse", "lever.co": "lever", "ashbyhq.com": "ashby", "workable.com": "workable",
+    "recruitee.com": "recruitee", "teamtailor.com": "teamtailor", "breezy.hr": "breezy", "bamboohr.com": "bamboohr",
+    "myworkdayjobs.com": "workday", "smartrecruiters.com": "smartrecruiters", "jazzhr.com": "jazzhr",
+    "applytojob.com": "jazzhr", "personio.de": "personio", "personio.com": "personio", "pinpointhq.com": "pinpoint",
+    "rippling.com": "rippling", "recruitcrm.io": "recruitcrm", "comeet.com": "comeet", "join.com": "join",
+    "homerun.co": "homerun", "icims.com": "icims", "jobvite.com": "jobvite", "dover.com": "dover",
+    "getonbrd.com": "getonbrd",
+    # never automated, by decision
+    "linkedin.com": "linkedin", "indeed.com": "indeed",
+}
+
+# ATSs that have a form filler. Anything else is logged as skipped.
+SUPPORTED = {"greenhouse", "lever", "ashby", "getonbrd"}
+FORBIDDEN = {"linkedin", "indeed"}
+
+
+def detect(url: str | None) -> str | None:
+    host = urlparse(url or "").netloc.lower().split(":")[0]
+    for suffix, name in KNOWN.items():
+        if host == suffix or host.endswith("." + suffix):
+            return name
+    return None
+
+
+def host(url: str | None) -> str:
+    return urlparse(url or "").netloc.lower().removeprefix("www.")
