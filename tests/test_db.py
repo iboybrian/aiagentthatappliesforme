@@ -50,3 +50,9 @@ def test_ask_user_pauses_job(conn):
     jid = db.add_job(conn, **job())
     db.ask_user(conn, jid, "missing_fact", "Years of Kubernetes?", options=["0", "1-2", "3+"])
     assert conn.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()[0] == "paused"
+
+
+def test_connect_creates_missing_folder(tmp_path):
+    c = db.connect(tmp_path / "nested" / "data" / "t.db")
+    assert (tmp_path / "nested" / "data" / "t.db").exists()
+    c.close()
