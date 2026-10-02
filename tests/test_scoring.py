@@ -157,3 +157,20 @@ def test_line_quality_prefers_prose_over_fragments():
     fragments = "\n\n".join("word " * 1 for _ in range(30))
     prose = "Led demand planning for Guatemala while supporting the region.\n" * 5
     assert resumes.line_quality(prose) > 25 > resumes.line_quality(fragments)
+
+
+def test_facts_summary_uses_only_confirmed_years():
+    from datetime import date
+    f = {"skills": {"sql": {"since": "2022-01", "confirmed": True}, "python": {"since": "CONFIRM", "confirmed": False}},
+         "claimed_years": {"ai": {"years": 3, "confirmed": False}, "automation": {"years": 6, "confirmed": True}}}
+    text = scoring.facts_summary(f)
+    assert "SQL" in text and "automation: 6 years" in text
+    assert "Python" not in text and "ai:" not in text
+    assert scoring.facts_summary({}) == ""
+
+
+def test_system_prompt_has_today_and_no_hardcoded_years():
+    from datetime import date
+    prompt = scoring.system_prompt(RES, "Verified experience:\n- SQL: about 4 years", today=date(2026, 10, 9))
+    assert "2026-10-09" in prompt and "about 1 year in AI" not in prompt and "[TODAY]" not in prompt
+    assert prompt.rstrip().endswith("- SQL: about 4 years")

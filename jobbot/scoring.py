@@ -8,8 +8,9 @@ import html
 import json
 import re
 from dataclasses import dataclass
+from datetime import date
 
-from jobbot import llm
+from jobbot import facts, llm
 from jobbot.resumes import RESUMES
 
 THRESHOLD = 60
@@ -24,9 +25,9 @@ How to score:
 - 60-79: most core requirements are shown; gaps are minor or learnable.
 - 40-59: partial overlap; important requirements are missing or the level is off.
 - 0-39: different field, or a hard requirement is clearly not met.
-- Seniority matters. The candidate has about 4 years of professional experience in demand planning and \
-BI (since January 2022) and about 1 year in AI automation (freelance, since September 2025). Postings that \
-require many more years, or staff, principal or director level, score low unless a resume shows equivalent scope.
+- Seniority matters. Judge years of experience from the dates in the resumes, counting up to [TODAY], \
+unless the verified experience listed after the resumes says more. Postings that require many more years than \
+the candidate has, or staff, principal or director level, score low unless a resume shows equivalent scope.
 - A hard requirement that is clearly unmet (a specific degree, a skill required for X years, a language \
 other than Spanish/English, a security clearance, residency in a specific country) caps that resume at 40. \
 List each one in "blockers".
@@ -70,9 +71,32 @@ def posting_text(job) -> str:
     return "\n".join(parts)
 
 
-def system_prompt(resumes: dict[str, str]) -> str:
-    # Identical for every posting, so the provider's prefix cache applies.
-    return RUBRIC + "\n\n" + "\n\n".join(f'=== RESUME "{k}" ===\n{v}' for k, v in resumes.items())
+SKILL_LABELS = {"demand_planning": "demand planning", "business_intelligence": "business intelligence", "power_bi": "Power BI",
+                "sql": "SQL", "sop": "S&OP", "tableau": "Tableau", "python": "Python", "n8n": "n8n", "make_com": "Make.com",
+                "claude_code": "Claude Code"}
+
+
+def facts_summary(f: dict) -> str:
+    """Experience the candidate has confirmed in candidate_facts.yaml. Unconfirmed items are left out."""
+    lines = []
+    for key, label in SKILL_LABELS.items():
+        y = facts.years(f, key)
+        if y is not None:
+            lines.append(f"- {label}: about {y} years")
+    for key in ("automation", "ai", "agentic_workflows"):
+        entry = (f.get("claimed_years") or {}).get(key) or {}
+        if entry.get("confirmed") is True and isinstance(entry.get("years"), (int, float)):
+            lines.append(f"- {key.replace('_', ' ')}: {entry['years']} years (stated by the candidate)")
+    return "Verified experience (from the candidate's own facts file):\n" + "\n".join(lines) if lines else ""
+
+
+def system_prompt(resumes: dict[str, str], facts_text: str = "", today: date | None = None) -> str:
+    # Identical for every posting within a day, so the provider's prefix cache applies.
+    rubric = RUBRIC.replace("[TODAY]", (today or date.today()).isoformat())
+    parts = [rubric] + [f'=== RESUME "{k}" ===\n{v}' for k, v in resumes.items()]
+    if facts_text:
+        parts.append(facts_text)
+    return "\n\n".join(parts)
 
 
 def parse(raw_text: str) -> Result:
@@ -87,9 +111,9 @@ def parse(raw_text: str) -> Result:
     return Result(scores, blockers)
 
 
-def score_job(client, job, resumes: dict[str, str], model: str, attempts: int = 2):
+def score_job(client, job, resumes: dict[str, str], model: str, attempts: int = 2, facts_text: str = ""):
     """Returns (Result, Usage). Retries once on an empty or unreadable reply."""
-    system, user = system_prompt(resumes), posting_text(job)
+    system, user = system_prompt(resumes, facts_text), posting_text(job)
     last = None
     for _ in range(attempts):
         try:

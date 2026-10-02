@@ -10,17 +10,19 @@ The rest become 'queued' with all three scores saved.
 import argparse
 import sys
 
-from jobbot import db, llm, resumes, scoring
+from pathlib import Path
+
+from jobbot import db, facts, llm, resumes, scoring
 from jobbot.env import load_env
 
 
-def run(conn, client, resume_texts, limit=30, threshold=scoring.THRESHOLD, model=None, out=print):
+def run(conn, client, resume_texts, limit=30, threshold=scoring.THRESHOLD, model=None, out=print, facts_text=""):
     model = model or llm.model_name()
     jobs = conn.execute("SELECT * FROM jobs WHERE status='new' ORDER BY id LIMIT ?", (limit,)).fetchall()
     tally = {"queued": 0, "skipped": 0, "errors": 0, "cache_read": 0, "input": 0, "output": 0}
     for job in jobs:
         try:
-            result, usage = scoring.score_job(client, job, resume_texts, model=model)
+            result, usage = scoring.score_job(client, job, resume_texts, model=model, facts_text=facts_text)
         except Exception as e:  # leave the job as 'new' so the next run retries it
             tally["errors"] += 1
             out(f"  ERROR  {job['title'][:50]}: {str(e)[:100]}")
@@ -39,6 +41,7 @@ def run(conn, client, resume_texts, limit=30, threshold=scoring.THRESHOLD, model
             db.skip_job(conn, job["id"], f"fit {best} ({key}) below {threshold}")
             tally["skipped"] += 1
             out(f"  {best:3d} {key:16s} skipped {job['title'][:45]} - {job['company']}")
+        out(f"        why: {result.scores[key][1][:130]}")
         if result.blockers:
             out(f"        blockers: {'; '.join(result.blockers)[:110]}")
     return tally
@@ -56,7 +59,11 @@ def main():
     except llm.LLMError as e:
         sys.exit(str(e))
     conn = db.connect(args.db)
-    t = run(conn, client, resumes.load_all(), limit=args.limit, model=args.model)
+    facts_text = ""
+    if Path(facts.DEFAULT_PATH).exists():
+        facts_text = scoring.facts_summary(facts.load())
+    print("Experience the scorer will use beyond the CV dates:", facts_text.replace("\n", " ") or "none (only CV dates)")
+    t = run(conn, client, resumes.load_all(), limit=args.limit, model=args.model, facts_text=facts_text)
     print(f"\nqueued={t['queued']} skipped={t['skipped']} errors={t['errors']} | tokens in={t['input']} "
           f"cached={t['cache_read']} out={t['output']}")
 
