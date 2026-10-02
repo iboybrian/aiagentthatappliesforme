@@ -220,3 +220,20 @@ All hosts needed so far are now allowed. Still denied and not needed: `boards.gr
   Lever postings (Gender, Race/Ethnicity, Veteran status, sometimes
   disability) — can be hardcoded as "always skip, never ask" rather than
   triggering a Telegram message every time.
+
+
+## Round 3 (2026-10-10): Himalayas job pages sit behind a Cloudflare human check
+
+Seen from the cloud container and, per the user, on the home PC too: opening a
+Himalayas job page shows "Performing security verification / Verify you are
+human" (Cloudflare Turnstile checkbox) until a person clicks it. After that the
+page loads normally. The first version of `jobbot.resolve` waited 4 seconds,
+saw no Apply button and marked four good postings skipped. Fixed: a human check
+pauses the posting and records a `captcha` pending question; the interactive run
+waits up to 150s for a person to solve it in the visible window; a technical
+failure leaves the posting queued. The bot never clicks the check itself.
+
+Expectation (unverified): a solved check stores a clearance cookie in
+`.browser-profile`, so one solve should cover several postings on the same site
+for a while. The scheduled run therefore needs a Telegram ping when the
+clearance has expired.

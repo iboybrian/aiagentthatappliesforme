@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- new | skipped | queued | submitted | paused | failed | blocked
     status TEXT NOT NULL DEFAULT 'new',
     skip_reason TEXT,
+    note TEXT,
     UNIQUE (board, external_id)
 );
 
@@ -90,6 +91,9 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    if "note" not in {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}:  # databases made before `note` existed
+        conn.execute("ALTER TABLE jobs ADD COLUMN note TEXT")
+        conn.commit()
     return conn
 
 

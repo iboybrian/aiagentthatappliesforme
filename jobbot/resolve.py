@@ -19,7 +19,33 @@ from playwright.sync_api import sync_playwright
 from jobbot import ats, db
 from jobbot.browser import launch
 
+CHALLENGE = re.compile(r"performing security verification|verify you are human|just a moment|checking your browser", re.I)
 APPLY = re.compile(r"^\s*(easy\s+|quick\s+)?apply\b|apply\s+(now|for|here|on)", re.I)
+
+
+def is_challenge(page) -> bool:
+    """Cloudflare-style human check. The bot never touches it; a person solves it."""
+    try:
+        text = page.title() + " " + page.inner_text("body", timeout=2000)[:1500]
+    except Exception:
+        return False
+    return bool(CHALLENGE.search(text))
+
+
+def wait_for_human(page, seconds: float, out=print) -> bool:
+    """True once the check is gone. Waits up to `seconds` for a person to solve it in the visible window."""
+    if not is_challenge(page):
+        return True
+    if seconds <= 0:
+        return False
+    out(f"   >>> Human check on {ats.host(page.url)}. Solve it in the browser window (waiting up to {seconds:.0f}s)...")
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        page.wait_for_timeout(1500)
+        if not is_challenge(page):
+            page.wait_for_timeout(1500)
+            return True
+    return False
 
 
 def find_apply(page):
@@ -30,13 +56,16 @@ def find_apply(page):
     return None
 
 
-def resolve_url(ctx, page, url: str, wait: float = 4.0, timeout: float = 12.0, retry_after: float = 5.0):
+def resolve_url(ctx, page, url: str, wait: float = 4.0, timeout: float = 12.0, retry_after: float = 5.0,
+                human_wait: float = 0.0, out=print):
     """Returns (destination_url or None, note). Never submits anything."""
     page.goto(url, wait_until="domcontentloaded", timeout=45000)
     page.wait_for_timeout(wait * 1000)
+    if not wait_for_human(page, human_wait, out):
+        return None, "captcha"
     btn = find_apply(page)
     if btn is None:
-        return None, "no Apply button found"
+        return None, f"no Apply button found (page title: {page.title()[:50]!r})"
     href = btn.get_attribute("href")
     here = ats.host(page.url)
     if href and href.startswith("http") and ats.host(href) != here:
@@ -72,12 +101,27 @@ def resolve_url(ctx, page, url: str, wait: float = 4.0, timeout: float = 12.0, r
 
 
 def apply_result(conn, job_id: int, dest: str | None, note: str) -> str:
-    """Record the outcome and return a one-line label."""
+    """Record the outcome and return a one-line label.
+
+    Only a definite answer discards a posting (an ATS with no filler, LinkedIn/Indeed).
+    A human check pauses it and asks the user; any technical failure leaves it queued to retry.
+    """
+    if dest is None and note == "captcha":
+        open_q = conn.execute("SELECT 1 FROM pending_questions WHERE job_id=? AND kind='captcha' AND answered_at IS NULL",
+                              (job_id,)).fetchone()
+        if not open_q:
+            url = conn.execute("SELECT url FROM jobs WHERE id=?", (job_id,)).fetchone()["url"]
+            db.ask_user(conn, job_id, "captcha", f"Human check blocked this posting. Open it, solve the check by hand: {url}")
+        return "PAUSED (human check: solve it by hand)"
     if dest is None:
-        db.skip_job(conn, job_id, f"apply link not resolved: {note}")
-        return f"SKIPPED ({note})"
+        conn.execute("UPDATE jobs SET note=? WHERE id=?", (f"apply link not resolved: {note}", job_id))
+        conn.commit()
+        return f"RETRY LATER ({note})"
     name = ats.detect(dest)
-    conn.execute("UPDATE jobs SET apply_url=?, ats=? WHERE id=?", (dest, name, job_id))
+    conn.execute("UPDATE jobs SET apply_url=?, ats=?, note=NULL WHERE id=?", (dest, name, job_id))
+    conn.execute("UPDATE jobs SET status='queued' WHERE id=? AND status='paused'", (job_id,))
+    conn.execute("UPDATE pending_questions SET answered_at=?, answer='solved' WHERE job_id=? AND kind='captcha' AND answered_at IS NULL",
+                 (db.now(), job_id))
     conn.commit()
     if name in ats.FORBIDDEN:
         db.skip_job(conn, job_id, f"leads to {name}, which is never automated")
@@ -93,10 +137,18 @@ def main():
     ap.add_argument("--db", default="data/jobbot.db")
     ap.add_argument("--limit", type=int, default=10)
     ap.add_argument("--headless", action="store_true")
+    ap.add_argument("--human-wait", type=float, default=150, help="seconds to wait for you to solve a human check (0 = don't wait)")
+    ap.add_argument("--retry", action="store_true", help="re-queue postings an earlier version wrongly skipped as unresolved")
     args = ap.parse_args()
     conn = db.connect(args.db)
-    jobs = conn.execute("SELECT id, board, title, company, url FROM jobs WHERE status='queued' AND apply_url IS NULL "
-                        "AND board != 'getonbrd' ORDER BY id LIMIT ?", (args.limit,)).fetchall()
+    if args.retry:
+        n = conn.execute("UPDATE jobs SET status='queued', skip_reason=NULL WHERE status='skipped' "
+                         "AND skip_reason LIKE 'apply link not resolved%'").rowcount
+        conn.commit()
+        print(f"Re-queued {n} posting(s).")
+    jobs = conn.execute("SELECT id, board, title, company, url FROM jobs WHERE apply_url IS NULL AND board != 'getonbrd' AND "
+                        "(status='queued' OR (status='paused' AND id IN (SELECT job_id FROM pending_questions "
+                        "WHERE kind='captcha' AND answered_at IS NULL))) ORDER BY id LIMIT ?", (args.limit,)).fetchall()
     if not jobs:
         print("Nothing to resolve (no queued postings without an apply link).")
         return
@@ -105,7 +157,7 @@ def main():
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         for job in jobs:
             try:
-                dest, note = resolve_url(ctx, page, job["url"])
+                dest, note = resolve_url(ctx, page, job["url"], human_wait=args.human_wait)
             except Exception as e:
                 dest, note = None, f"error: {str(e)[:80]}"
             label = apply_result(conn, job["id"], dest, note)

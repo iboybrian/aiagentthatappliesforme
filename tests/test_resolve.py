@@ -27,7 +27,7 @@ def conn(tmp_path):
 
 
 def row(conn, i):
-    return conn.execute("SELECT status, ats, apply_url, skip_reason FROM jobs WHERE id=?", (i,)).fetchone()
+    return conn.execute("SELECT status, ats, apply_url, skip_reason, note FROM jobs WHERE id=?", (i,)).fetchone()
 
 
 def test_apply_result_supported_unsupported_forbidden_unresolved(conn):
@@ -37,10 +37,30 @@ def test_apply_result_supported_unsupported_forbidden_unresolved(conn):
     assert row(conn, 2)["status"] == "skipped" and "workday" in row(conn, 2)["skip_reason"]
     assert "never automated" in resolve.apply_result(conn, 3, "https://www.linkedin.com/jobs/view/9", "clicked")
     assert row(conn, 3)["status"] == "skipped"
-    assert "SKIPPED" in resolve.apply_result(conn, 4, None, "no Apply button found")
-    assert "not resolved" in row(conn, 4)["skip_reason"]
+    assert "RETRY LATER" in resolve.apply_result(conn, 4, None, "no Apply button found")
+    assert row(conn, 4)["status"] == "queued" and "not resolved" in row(conn, 4)["note"] and row(conn, 4)["skip_reason"] is None
     resolve.apply_result(conn, 5, "https://careers.example.com/j", "x")
     assert "careers.example.com" in row(conn, 5)["skip_reason"]
+
+
+def test_captcha_pauses_and_asks_then_success_clears_it(conn):
+    assert "PAUSED" in resolve.apply_result(conn, 1, None, "captcha")
+    assert "PAUSED" in resolve.apply_result(conn, 1, None, "captcha")  # a second run must not add a second question
+    assert conn.execute("SELECT count(*) FROM pending_questions WHERE job_id=1 AND kind='captcha'").fetchone()[0] == 1
+    assert row(conn, 1)["status"] == "paused"
+    assert resolve.apply_result(conn, 1, "https://jobs.lever.co/a/b/apply", "clicked").startswith("OK")
+    assert row(conn, 1)["status"] == "queued"
+    assert conn.execute("SELECT answered_at FROM pending_questions WHERE job_id=1").fetchone()[0]
+
+
+def test_old_database_gets_note_column(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(db.SCHEMA.replace("    note TEXT,\n", ""))
+    old.close()
+    c = db.connect(path)
+    assert "note" in {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
 
 
 PAGES = {
@@ -49,6 +69,10 @@ PAGES = {
     "/samehost": b'<html><body><a href="/dest" target="_blank">Apply for this job</a></body></html>',
     "/click": b'<html><body><button onclick="location.href=\'http://127.0.0.2:{port}/dest\'">Apply for this job</button></body></html>',
     "/dest": b"<html><body>the company's own form</body></html>",
+    "/challenge": b"<html><head><title>Just a moment...</title></head><body><h1>Performing security verification</h1><p>Verify you are human</p></body></html>",
+    "/solving": b"<html><head><title>Just a moment...</title></head><body><h1>Performing security verification</h1>"
+                b"<script>setTimeout(function(){document.title='Job';document.body.innerHTML="
+                b"'<a href=\\'https://jobs.lever.co/acme/1/apply\\'>Apply Now</a>';},2500)</script></body></html>",
     "/none": b"<html><body><p>No button here</p></body></html>",
     "/wall": b'<html><body><button onclick="document.body.innerText=\'Sign up to apply\'">Apply</button></body></html>',
 }
@@ -112,6 +136,20 @@ def test_resolve_same_host_destination_counts_as_a_wall(server, browser_ctx):
 
 def test_resolve_no_button_and_wall(server, browser_ctx):
     ctx, page = browser_ctx
-    assert resolve.resolve_url(ctx, page, server + "/none", wait=0.2) == (None, "no Apply button found")
+    dest, note = resolve.resolve_url(ctx, page, server + "/none", wait=0.2)
+    assert dest is None and note.startswith("no Apply button found")
     dest, note = resolve.resolve_url(ctx, page, server + "/wall", wait=0.2, timeout=2, retry_after=1)
     assert dest is None and "stayed" in note
+
+
+def test_challenge_is_reported_not_treated_as_missing_button(server, browser_ctx):
+    ctx, page = browser_ctx
+    assert resolve.resolve_url(ctx, page, server + "/challenge", wait=0.2, human_wait=0) == (None, "captcha")
+    dest, note = resolve.resolve_url(ctx, page, server + "/challenge", wait=0.2, human_wait=3, out=lambda *_: None)
+    assert (dest, note) == (None, "captcha")  # nobody solved it, so it stays unresolved
+
+
+def test_waits_for_a_person_to_solve_the_check(server, browser_ctx):
+    ctx, page = browser_ctx
+    dest, note = resolve.resolve_url(ctx, page, server + "/solving", wait=0.2, human_wait=15, out=lambda *_: None)
+    assert dest == "https://jobs.lever.co/acme/1/apply" and note == "direct link"
