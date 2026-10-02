@@ -108,3 +108,39 @@ def test_resume_clean_removes_images_and_phones():
     raw = "Name\n\n| ![][image1] | x |\n\nAngel (Danone): \\+502 4753-1079 | Diana: +502 5523-1018\n\n[image1]: <data:image/png;base64,AAAA>\n"
     out = resumes.clean(raw + "\nbrian@example.com")
     assert "@" not in out and "base64" not in out and "image1" not in out and "4753" not in out and out.count("[phone]") == 2
+
+
+def _write_min_pdf(path, text):
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % (len(objs) + 1, xref)
+    path.write_bytes(out)
+
+
+def test_find_accepts_updated_suffix_and_prefers_md(tmp_path):
+    (tmp_path / "brian_iboy_demand_planning_updated.pdf").write_bytes(b"x")
+    assert resumes.find("demand_planning", "pdf", tmp_path).name == "brian_iboy_demand_planning_updated.pdf"
+    (tmp_path / "brian_iboy_demand_planning.md").write_text("Demand planner " * 60, encoding="utf-8")
+    text, source = resumes.load_one("demand_planning", tmp_path)
+    assert source == "brian_iboy_demand_planning.md" and text.startswith("Demand planner")
+
+
+def test_pdf_fallback_extracts_text(tmp_path):
+    _write_min_pdf(tmp_path / "brian_iboy_cv_data_analyst.pdf", "Power BI and SQL " * 1 + "x" * 600)
+    text, source = resumes.load_one("data_analyst", tmp_path)
+    assert "Power BI and SQL" in text and "extracted from PDF" in source
+
+
+def test_missing_resume_has_clear_error(tmp_path):
+    with pytest.raises(FileNotFoundError, match="ai_automation"):
+        resumes.load_one("ai_automation", tmp_path)
