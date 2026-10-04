@@ -16,7 +16,7 @@ KNOWN = {
 }
 
 # ATSs that have a form filler. Anything else is logged as skipped.
-SUPPORTED = {"greenhouse", "lever", "ashby", "getonbrd"}
+SUPPORTED = {"greenhouse", "lever", "ashby", "getonbrd", "recruitee"}
 FORBIDDEN = {"linkedin", "indeed"}
 
 # Sign-in pages. Landing here means the board wants you logged in; it is never the employer's form.

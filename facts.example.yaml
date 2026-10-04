@@ -12,6 +12,7 @@ identity:
   email: TODO
   phone: TODO            # with country code, e.g. +502 ...
   city: TODO
+  citizenship: TODO          # e.g. Guatemalan (forms ask for it)
   country: Guatemala
   timezone: America/Guatemala   # UTC-6, no daylight saving
   linkedin: TODO
@@ -70,6 +71,7 @@ education:
 salary:
   currency: USD
   floor_per_month: 2500
+  current_per_month: TODO    # some forms ask your current/most recent monthly salary (USD); leave TODO to be asked
   # If a posting states a range: anchor inside it. Go toward the low-to-mid end
   # when `known_gaps` shows a real gap for that role, never the top.
   known_gaps:             # things a posting may want that you do NOT have

@@ -16,6 +16,7 @@ identity:
   email: TODO
   phone: TODO                # with country code
   city: TODO
+  citizenship: TODO          # e.g. Guatemalan (forms ask for it)
   country: Guatemala
   timezone: America/Guatemala   # UTC-6, no daylight saving
   engineering_college_id: "22,389"    # from the CVs; some forms ask for a license number
@@ -146,6 +147,7 @@ certifications:
 salary:
   currency: USD
   floor_per_month: 2500
+  current_per_month: TODO    # some forms ask your current/most recent monthly salary (USD); leave TODO to be asked
   # With a posted range, stay inside it and lean low-to-mid when the role needs
   # something listed here. Never the top of the range with a documented gap.
   known_gaps:

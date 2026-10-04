@@ -43,7 +43,13 @@ PLACES = [
     (re.compile(r"united kingdom|\bbritain\b|(?<![A-Za-z])(UK|U\.K\.)(?![A-Za-z])", re.I), "United Kingdom"),
     (re.compile(r"european union|(?<![A-Za-z])(EU|E\.U\.)(?![A-Za-z])"), "European Union"),
 ]
+# A required pick-one location list that offers nothing matching the candidate (KDCI: 45 Philippine regions).
+LOCATION_Q = re.compile(r"\b(current )?(location|region|province|state|city|country|residence)\b|"
+                        r"where (are you|do you) (currently )?(based|live|located|reside)", re.I)
+LOCATION_ESCAPE = re.compile(r"\b(other|outside|international|abroad|anywhere|worldwide|remote|rest of|none|"
+                             r"latin america|latam|americas|central america|north america)\b", re.I)
 SPONSORSHIP = re.compile(r"sponsor", re.I)
+CURRENT_SALARY = re.compile(r"\b(current|recent|previous|last|present)\b.{0,30}\b(salary|pay|compensation)", re.I)
 SALARY = re.compile(r"salary|compensation|pay expectation|rate expectation|desired (pay|rate)|expected (pay|rate)|"
                     r"hourly rate|monthly rate", re.I)
 HEARD = re.compile(r"how did you (hear|find|learn)|where did you (hear|find|see|learn)|referral source|^source\b", re.I)
@@ -61,8 +67,10 @@ IDENTITY = [
     (re.compile(r"linkedin", re.I), "links.linkedin"),
     (re.compile(r"github", re.I), "links.github"),
     (re.compile(r"portfolio|personal (web)?site|^\s*website", re.I), "links.portfolio"),
+    (re.compile(r"^\s*city,? (and |& )?country|^\s*(current )?location\s*\(?city,? country", re.I), "city_country"),
     (re.compile(r"^\s*country\b|country of residence", re.I), "country"),
     (re.compile(r"^\s*(location|city|current location)\b", re.I), "city"),
+    (re.compile(r"^\s*(citizenship|nationality)\b", re.I), "citizenship"),
 ]
 
 BOARD_NAMES = {"himalayas": "Himalayas", "getonbrd": "Get on Board", "weworkremotely": "We Work Remotely",
@@ -76,14 +84,15 @@ REVIEW_FIRST_N = 10
 class Field:
     key: str                  # stable id inside the form (element id or name)
     label: str
-    kind: str = "text"        # text | textarea | select | file | checkbox | radio
+    kind: str = "text"        # text | textarea | number | date | select | multi | checkbox | file
     required: bool = False
     options: list[str] = field(default_factory=list)
+    meta: dict = field(default_factory=dict)  # filler-specific details (input names, option values)
 
 
 @dataclass
 class Answer:
-    value: str | None
+    value: str | list[str] | bool | None
     source: str               # facts | facts_llm | rule | telegram | left_blank
     ref: str | None = None    # facts path(s) behind the answer
     ask: str | None = None    # set when the user must answer: the reason
@@ -128,6 +137,9 @@ def identity_value(facts: dict, what: str) -> str | None:
         return (" ".join(full.split()[1:]) or None) if full else None
     if what == "full_name":
         return full
+    if what == "city_country":
+        city, country = lookup(ident, "city"), lookup(ident, "country")
+        return f"{city}, {country}" if city and country else None
     return lookup(ident, what)
 
 
@@ -206,8 +218,11 @@ def salary_answer(f: Field, facts: dict, job: dict) -> Answer:
         ref = "salary.floor_per_month + posted range" + (" (low end: documented gap)" if gap else " (midpoint)")
     yearly = round(monthly * 12 / 1000) * 1000
     monthly = round(monthly / 50) * 50
-    if f.kind in ("select", "radio"):
+    if f.kind in ("select", "multi"):
         return Answer(None, "telegram", ref, ask=f"salary as a choice list; target USD {monthly:,.0f}/month")
+    if f.kind == "number":
+        yearly_wanted = re.search(r"annual|year", f.label, re.I)
+        return Answer(str(int(yearly if yearly_wanted else monthly)), "rule", ref + " (USD)")
     if re.search(r"hour", f.label, re.I):
         return Answer(f"USD {monthly / 160:,.0f} per hour", "rule", ref)
     if re.search(r"annual|year|base salary", f.label, re.I):
@@ -233,6 +248,23 @@ def rule_answer(f: Field, facts: dict, job: dict, resume_file: str | None) -> An
         if RESUME_FILE.search(label) or f.key.lower() in ("resume", "cv"):
             return Answer(resume_file, "rule", "resumes") if resume_file else Answer(None, "telegram", ask="resume PDF not found")
         return Answer(None, "left_blank") if not f.required else Answer(None, "telegram", ask="file upload required")
+    if f.kind == "checkbox":
+        # A lone checkbox is a consent. Optional ones (texting, marketing) stay unticked; a required one is a
+        # legal waiver: asked once per company, then remembered in facts.legal_waivers.
+        if not f.required:
+            return Answer(None, "left_blank", "optional consent left unticked")
+        company = (job.get("company") or "").strip().lower()
+        said = (facts.get("legal_waivers") or {}).get(company)
+        if known(said):
+            ok = said is True or str(said).lower() in ("yes", "true", "ok")
+            return Answer(True, "facts", f"legal_waivers.{company}") if ok else \
+                Answer(None, "telegram", f"legal_waivers.{company}", ask="you declined this company's consent before")
+        return Answer(None, "telegram", ask=f"legal consent required by {job.get('company')}: {label[:300]}")
+    if CURRENT_SALARY.search(label):
+        cur = (facts.get("salary") or {}).get("current_per_month")
+        if known(cur):
+            return Answer(str(cur), "facts", "salary.current_per_month")
+        return Answer(None, "telegram", ask="current salary: not in facts file (salary.current_per_month)")
     if SPONSORSHIP.search(label):
         need = (facts.get("work_authorization") or {}).get("needs_visa_sponsorship_to_relocate")
         if not known(need):
@@ -270,6 +302,8 @@ certifications or outcomes. A value of TODO or CONFIRM, or an entry with confirm
 - If a field cannot be answered truthfully from those sources, return status "missing" and write \
 `question` as one short question the candidate can answer to fill it.
 - For a field with options, `answer` must be exactly one of the options, copied character for character.
+- For kind "multi", `answer` is a JSON array with every option the sources support (possibly empty).
+- For kind "date", `answer` is YYYY-MM-DD.
 - Open questions: first person, plain and specific, 60-150 words unless the field obviously wants less. \
 Tie the answer to this company and role using the posting. No buzzwords, no flattery.
 - Yes/no questions about a skill or experience: answer Yes only if the sources show it.
@@ -307,17 +341,31 @@ def draft(client, model: str, fields: list[Field], facts: dict, resume_text: str
     out = {}
     for f in fields:
         a = items.get(f.key) or {}
-        value = (a.get("answer") or "").strip()
         refs = ", ".join(a.get("refs") or []) or None
-        if a.get("status") != "ok" or not value or (f.options and value not in f.options):
+        raw = a.get("answer")
+        if f.kind == "multi":
+            value = [v for v in (raw if isinstance(raw, list) else []) if v in f.options]
+            bad = not isinstance(raw, list) or len(value) != len(raw) or (f.required and not value)
+        else:
+            value = (str(raw) if raw is not None else "").strip()
+            bad = not value or (f.options and value not in f.options)
+        if a.get("status") != "ok" or bad:
             if f.required:
                 q = a.get("question") or f"How should I answer: {f.label}"
                 out[f.key] = Answer(None, "telegram", refs, ask=f"missing: {q}")
             else:
                 out[f.key] = Answer(None, "left_blank", refs)
             continue
-        out[f.key] = Answer(value, "facts_llm", refs, review=f.kind == "textarea" or len(value) > 200)
+        out[f.key] = Answer(value, "facts_llm", refs, review=f.kind == "textarea" or len(str(value)) > 200)
     return out
+
+
+def outside_location_list(f: Field, facts: dict) -> bool:
+    if f.kind != "select" or not f.required or len(f.options) < 3 or not LOCATION_Q.search(f.label):
+        return False
+    ident = facts.get("identity") or {}
+    mine = [str(v) for v in (lookup(ident, "country"), lookup(ident, "city")) if v]
+    return not any(LOCATION_ESCAPE.search(o) or any(m.lower() in o.lower() for m in mine) for o in f.options)
 
 
 def plan(fields: list[Field], facts: dict, job: dict, resume_file: str | None = None, resume_text: str = "",
@@ -328,6 +376,8 @@ def plan(fields: list[Field], facts: dict, job: dict, resume_file: str | None = 
         place = place_of(f.label, WORK_AUTH) or place_of(f.label, RESIDENCE)
         if place and place not in authorized:
             return Plan(answers, knockout=f"form requires being authorized or based in {place}: {f.label[:80]}")
+        if outside_location_list(f, facts):
+            return Plan(answers, knockout=f"form only accepts these locations ({', '.join(f.options[:3])}...): {f.label[:60]}")
     rest = []
     for f in fields:
         if PROTECTED.search(f.label) and not SALARY.search(f.label):
