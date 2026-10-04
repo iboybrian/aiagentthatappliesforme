@@ -78,6 +78,10 @@ PAGES = {
     "/challenge-dom": b"<html><head><title>Job</title><script>window._cf_chl_opt={cvId:1}</script></head><body><p>Loading</p></body></html>",
     "/spanish-job": "<html><head><title>Analista de datos</title></head><body><p>Espere un momento, por favor.</p>"
                     "<a href='https://jobs.lever.co/acme/1/apply'>Apply Now</a></body></html>".encode(),
+    "/modal": b'<html><head><meta charset="utf-8"></head><body><button onclick="document.getElementById(\'m\').style.display=\'block\'">Apply now</button>'
+              b'<div id="m" style="display:none"><h2>Don\'t let your application get lost in the pile</h2>'
+              b'<button>Generate cover letter with AI</button>'
+              b'<button onclick="window.open(\'http://127.0.0.2:{port}/dest\')">I\xe2\x80\x99m ready to apply</button></div></body></html>',
     "/none": b"<html><body><p>No button here</p></body></html>",
     "/wall": b'<html><body><button onclick="document.body.innerText=\'Sign up to apply\'">Apply</button></body></html>',
 }
@@ -247,3 +251,8 @@ def test_attach_picks_the_new_tab_even_right_after_closing_old_ones(server, sess
         page = session.attach(tab)
         page.wait_for_load_state("domcontentloaded")
         assert page.url.endswith(path)
+
+
+def test_himalayas_ready_to_apply_window_is_passed(server, session):
+    dest, note = resolve.resolve_url(session, server + "/modal", wait=0.2, timeout=8, retry_after=6)
+    assert dest and dest.startswith("http://127.0.0.2:") and dest.endswith("/dest") and note == "clicked", (dest, note)

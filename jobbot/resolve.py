@@ -28,6 +28,9 @@ CHALLENGE_BODY = re.compile(
     r"verifique se voc[eê] [eé] humano|v[eé]rifiez que vous [eê]tes humain|v[eé]rification de s[eé]curit[eé]|"
     r"best[aä]tigen sie, dass sie ein mensch|sicherheits[uü]berpr[uü]fung", re.I)
 CHALLENGE_DOM = "() => !!(window._cf_chl_opt || document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running'))"
+# Interstitials that sit between a board's Apply button and the employer's form (Himalayas: "I'm ready to apply").
+CONTINUE = re.compile(r"i['\u2019]?m ready to apply|continue to (apply|application)|apply on (the )?company|"
+                      r"go to (the )?application|proceed to (apply|application)", re.I)
 APPLY = re.compile(r"^\s*(easy\s+|quick\s+)?apply\b|apply\s+(now|for|here|on)", re.I)
 
 
@@ -101,6 +104,17 @@ def open_page(session, url: str, wait: float, human_wait: float, out=print):
     return page if wait_for_human(page, human_wait, out) else None
 
 
+def find_continue(page):
+    for role in ("button", "link"):
+        loc = page.get_by_role(role, name=CONTINUE)
+        try:
+            if loc.count() and loc.first.is_visible():
+                return loc.first
+        except Exception:
+            pass
+    return None
+
+
 def find_apply(page):
     for role in ("link", "button"):
         loc = page.get_by_role(role, name=APPLY)
@@ -129,7 +143,7 @@ def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, ret
     except Exception as e:
         return None, f"click failed: {str(e)[:80]}"
     started = time.time()
-    retried = False
+    retried = continued = False
     target = page
     while time.time() - started < timeout:
         page.wait_for_timeout(500)
@@ -137,8 +151,18 @@ def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, ret
             target = ctx.pages[-1]
         if ats.host(target.url) not in (here, "", "about:blank"):
             break
+        # The board put a "ready to apply?" window in the way: press its continue button (it submits nothing).
+        if not continued and target is page:
+            nxt = find_continue(page)
+            if nxt is not None:
+                continued = True
+                try:
+                    nxt.click(timeout=5000)
+                except Exception:
+                    pass
+                continue
         # Nothing happened yet (popups and slow handlers sometimes swallow the first click): click once more.
-        if not retried and time.time() - started > retry_after and target is page:
+        if not retried and not continued and time.time() - started > retry_after and target is page:
             retried = True
             try:
                 btn.click(timeout=3000)
