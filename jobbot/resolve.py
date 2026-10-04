@@ -47,7 +47,8 @@ def wait_for_human(page, seconds: float, out=print) -> bool:
         return True
     if seconds <= 0:
         return False
-    out(f"   >>> Human check on {ats.host(page.url)}. Solve it in the browser window (waiting up to {seconds:.0f}s)...")
+    out(f"   >>> Human check on {ats.host(page.url)}. Click the checkbox in the browser window and LEAVE THE WINDOW OPEN: "
+        f"the program continues by itself (waiting up to {seconds:.0f}s)...")
     deadline = time.time() + seconds
     while time.time() < deadline:
         page.wait_for_timeout(1500)
@@ -141,6 +142,27 @@ def apply_result(conn, job_id: int, dest: str | None, note: str) -> str:
     return f"OK -> {name}"
 
 
+def is_closed_error(e: Exception) -> bool:
+    return "has been closed" in str(e) or "Target closed" in str(e)
+
+
+def process(conn, ctx, page, jobs, human_wait: float, out=print, resolver=None) -> bool:
+    """Resolve each posting. Returns False if the browser window was closed (everything left is untouched)."""
+    resolver = resolver or resolve_url
+    for job in jobs:
+        try:
+            dest, note = resolver(ctx, page, job["url"], human_wait=human_wait, out=out)
+        except Exception as e:
+            if is_closed_error(e):
+                out("\nThe browser window was closed, so the run stopped. Nothing was discarded; "
+                    "the remaining postings are still queued. Run it again and leave the window open.")
+                return False
+            dest, note = None, f"error: {str(e)[:80]}"
+        label = apply_result(conn, job["id"], dest, note)
+        out(f"{label:48s} {job['title'][:40]} - {job['company']}\n      {dest or job['url']}")
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default="data/jobbot.db")
@@ -164,14 +186,11 @@ def main():
     with sync_playwright() as p:
         ctx = launch(p, headless=args.headless)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        for job in jobs:
-            try:
-                dest, note = resolve_url(ctx, page, job["url"], human_wait=args.human_wait)
-            except Exception as e:
-                dest, note = None, f"error: {str(e)[:80]}"
-            label = apply_result(conn, job["id"], dest, note)
-            print(f"{label:48s} {job['title'][:40]} - {job['company']}\n      {dest or job['url']}")
-        ctx.close()
+        process(conn, ctx, page, jobs, args.human_wait)
+        try:
+            ctx.close()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

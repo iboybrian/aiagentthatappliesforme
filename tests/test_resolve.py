@@ -170,3 +170,32 @@ def test_challenge_detected_in_spanish_and_by_markup_but_not_on_normal_pages(ser
     assert resolve.resolve_url(ctx, page, server + "/challenge-es", wait=0.2, human_wait=0) == (None, "captcha")
     dest, _ = resolve.resolve_url(ctx, page, server + "/spanish-job", wait=0.2)
     assert dest == "https://jobs.lever.co/acme/1/apply"
+
+
+def test_closed_browser_stops_the_run_without_touching_the_rest(conn):
+    jobs = conn.execute("SELECT id, title, company FROM jobs ORDER BY id LIMIT 3").fetchall()
+    jobs = [{"id": j["id"], "title": j["title"], "company": j["company"], "url": f"u{j['id']}"} for j in jobs]
+    seen, lines = [], []
+
+    def resolver(ctx, page, url, human_wait, out):
+        seen.append(url)
+        raise Exception("Page.wait_for_timeout: Target page, context or browser has been closed")
+
+    assert resolve.process(conn, None, None, jobs, 0, out=lines.append, resolver=resolver) is False
+    assert seen == ["u1"]  # stopped at the first job, did not try the others
+    assert [r[0] for r in conn.execute("SELECT status FROM jobs ORDER BY id LIMIT 3")] == ["queued"] * 3
+    assert all(r[0] is None for r in conn.execute("SELECT note FROM jobs LIMIT 3"))
+    assert any("window was closed" in l for l in lines)
+
+
+def test_other_errors_are_per_posting_and_never_discard(conn):
+    jobs = [{"id": i, "title": f"J{i}", "company": "Co", "url": f"u{i}"} for i in (1, 2)]
+
+    def resolver(ctx, page, url, human_wait, out):
+        if url == "u1":
+            raise ValueError("boom")
+        return "https://jobs.lever.co/a/b/apply", "direct link"
+
+    assert resolve.process(conn, None, None, jobs, 0, out=lambda *_: None, resolver=resolver) is True
+    assert row(conn, 1)["status"] == "queued" and "boom" in row(conn, 1)["note"]
+    assert row(conn, 2)["ats"] == "lever"
