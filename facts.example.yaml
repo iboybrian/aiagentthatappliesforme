@@ -88,6 +88,7 @@ availability:
 # (if optional) or sent to Telegram (if required).
 eeo:
   hispanic_or_latino: "Yes"     # confirmed by Brian 2026-10-01
+  pronouns: "He/Him/His"     # confirmed 2026-10-04
   # gender, race, veteran status, disability, age, religion, sexual
   # orientation: intentionally absent. Do not add without deciding it yourself.
 

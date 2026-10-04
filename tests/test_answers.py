@@ -121,3 +121,16 @@ def test_willingness_questions_are_never_inferred_from_location():
            FACTS, JOB, client=client, model="m")
     rules = client.calls[0]["messages"][0]["content"]
     assert "Never infer a No" in rules and "time zones" in rules
+
+
+def test_pronouns_only_from_facts_and_matched_to_the_form_wording():
+    opts = ["Prefer Not to Answer", "She/Her/Hers", "He/Him/His", "They/Them/Their"]
+    multi = Field("p", "Your Pronouns:", "multi", True, opts)
+    assert A.plan([multi], FACTS, JOB).answers["p"].ask  # not in facts: asked, never guessed
+    facts = dict(FACTS, eeo={"hispanic_or_latino": "Yes", "pronouns": "He/Him/His"})
+    assert A.plan([multi], facts, JOB).answers["p"].value == ["He/Him/His"]
+    short = Field("p", "Pronouns", "select", False, ["she/her", "he/him", "they/them"])
+    assert A.plan([short], facts, JOB).answers["p"].value == "he/him"
+    assert A.plan([Field("p", "Pronouns", "text")], facts, JOB).answers["p"].value == "He/Him/His"
+    gender = Field("g", "Gender", "select", True, ["Male", "Female"])
+    assert A.plan([gender], facts, JOB).answers["g"].ask  # pronouns never stand in for gender

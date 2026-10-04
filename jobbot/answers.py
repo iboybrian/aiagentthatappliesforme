@@ -178,21 +178,39 @@ def authorized_places(facts: dict) -> set[str]:
     return out
 
 
+PRONOUNS = re.compile(r"\bpronouns?\b", re.I)
+
+
+def as_kind(f: Field, choice: str) -> str | list[str]:
+    return [choice] if f.kind == "multi" else choice
+
+
 def protected_answer(f: Field, facts: dict) -> Answer:
+    """Only entries the candidate put in facts.eeo themselves are used: hispanic_or_latino
+    (consent 2026-10-01) and pronouns (consent 2026-10-04). Everything else is never answered."""
     eeo = facts.get("eeo") or {}
     # A race/ethnicity list that offers "Hispanic or Latino" is the same question (consent given 2026-10-01).
     asks_hispanic = HISPANIC.search(f.label) or (re.search(r"\b(race|ethnicity)\b", f.label, re.I)
                                                   and any(HISPANIC.search(o) for o in f.options))
     if asks_hispanic and known(eeo.get("hispanic_or_latino")):
         said = str(eeo["hispanic_or_latino"])
-        if f.kind in ("select", "radio"):
+        if f.options:
             yes = said.lower() in ("yes", "true")
             choice = pick(f.options, "hispanic or latino", "hispanic/latino", "hispanic", "latino") if yes else None
             choice = choice or pick(f.options, said)
             if choice:
-                return Answer(choice, "facts", "eeo.hispanic_or_latino")
+                return Answer(as_kind(f, choice), "facts", "eeo.hispanic_or_latino")
         else:
             return Answer(said, "facts", "eeo.hispanic_or_latino")
+    elif PRONOUNS.search(f.label) and known(eeo.get("pronouns")):
+        said = str(eeo["pronouns"])
+        if not f.options:
+            return Answer(said, "facts", "eeo.pronouns")
+        first = re.split(r"[/,\s]+", said.strip())[0]
+        choice = pick(f.options, said) or next((o for o in f.options if o.lower().replace(" ", "").startswith(
+            said.lower().replace(" ", ""))), None) or pick(f.options, f"{first}/")
+        if choice:
+            return Answer(as_kind(f, choice), "facts", "eeo.pronouns")
     if f.required:
         return Answer(None, "telegram", ask="protected attribute: never answered automatically")
     return Answer(None, "left_blank", "eeo (protected attribute, left blank)")

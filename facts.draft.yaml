@@ -165,6 +165,7 @@ availability:
 # Demographic and protected-attribute questions. The bot never infers these.
 eeo:
   hispanic_or_latino: "Yes"  # confirmed by you 2026-10-01
+  pronouns: "He/Him/His"     # confirmed 2026-10-04
   # Gender, race, veteran status, disability, age, religion, sexual
   # orientation: intentionally absent. Optional ones stay blank; required ones
   # go to Telegram. Add an entry only if you decide to.
