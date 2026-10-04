@@ -307,6 +307,7 @@ certifications or outcomes. A value of TODO or CONFIRM, or an entry with confirm
 - Open questions: first person, plain and specific, 60-150 words unless the field obviously wants less. \
 Tie the answer to this company and role using the posting. No buzzwords, no flattery.
 - Yes/no questions about a skill or experience: answer Yes only if the sources show it.
+- Questions about willingness, availability, schedule, time zones, travel, relocation or preferences are the candidate's decision: answer only if the facts file states it directly. Never infer a No (or a Yes) from where the candidate lives, their time zone, or what the file leaves out; return "missing" instead.
 - Years of experience: use the numbers from the facts file `skills.*.since` (today is [TODAY]); never round up.
 - `refs`: the facts-file paths (like employment[1], skills.sql, projects[0]) or "resume" that back the answer.
 - Write in the language of the question.

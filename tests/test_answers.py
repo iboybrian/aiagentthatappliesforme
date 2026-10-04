@@ -113,3 +113,11 @@ def test_llm_missing_or_invalid_option_goes_to_the_user_when_required():
     p = A.plan(fields, FACTS, JOB, client=client, model="m")
     assert p.answers["e"].ask and p.answers["w"].ask == "missing: Which project had no direction?"
     assert p.answers["o"].source == "left_blank" and not p.answers["o"].ask
+
+
+def test_willingness_questions_are_never_inferred_from_location():
+    client = FakeClient(reply({"answers": [{"key": "eu", "status": "missing", "question": "Can you work European hours?"}]}))
+    A.plan([Field("eu", "Are you able to work in the European timezone?", "select", True, ["Yes", "No"])],
+           FACTS, JOB, client=client, model="m")
+    rules = client.calls[0]["messages"][0]["content"]
+    assert "Never infer a No" in rules and "time zones" in rules

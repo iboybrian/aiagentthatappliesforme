@@ -158,6 +158,9 @@ availability:
   start: CONFIRM             # e.g. "2 weeks"
   employment_types: [contractor, EOR, full-time remote]
   overlap: "Canada/US time zones"
+  # Answer these yourself; until you do, forms that ask are sent to you.
+  can_work_european_hours: CONFIRM        # yes / no
+  flexible_hours_evenings_weekends: CONFIRM  # yes / no
 
 # Demographic and protected-attribute questions. The bot never infers these.
 eeo:
