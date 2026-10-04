@@ -89,6 +89,11 @@ def open_page(session, url: str, wait: float, human_wait: float, out=print):
                 time.sleep(1.5)
             time.sleep(2)
         page = session.attach(tab)
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=15000)
+        except Exception as e:
+            if is_closed_error(e):
+                raise
     else:
         page = session.page
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
@@ -113,7 +118,7 @@ def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, ret
     ctx = session.ctx
     btn = find_apply(page)
     if btn is None:
-        return None, f"no Apply button found (page title: {page.title()[:50]!r})"
+        return None, f"no Apply button found (page title: {page.title()[:50]!r}, url: {page.url[:80]})"
     href = btn.get_attribute("href")
     here = ats.host(page.url)
     if href and href.startswith("http") and ats.host(href) != here:
@@ -143,8 +148,10 @@ def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, ret
     dest = target.url
     if target is not page:
         target.close()
+    if ats.is_login(dest):
+        return None, f"login wall: log in to {here} first"
     if ats.host(dest) == here:
-        return None, "stayed on the directory (sign-up or login wall?)"
+        return None, f"stayed on {here}: probably wants you logged in"
     return dest, "clicked"
 
 
@@ -187,6 +194,7 @@ def is_closed_error(e: Exception) -> bool:
 def process(conn, session, jobs, human_wait: float, out=print, resolver=None) -> bool:
     """Resolve each posting. Returns False if the browser window was closed (everything left is untouched)."""
     resolver = resolver or resolve_url
+    walls = set()
     for job in jobs:
         try:
             dest, note = resolver(session, job["url"], human_wait=human_wait, out=out)
@@ -198,6 +206,12 @@ def process(conn, session, jobs, human_wait: float, out=print, resolver=None) ->
             dest, note = None, f"error: {str(e)[:80]}"
         label = apply_result(conn, job["id"], dest, note)
         out(f"{label:48s} {job['title'][:40]} - {job['company']}\n      {dest or job['url']}")
+        if "logged in" in note or note.startswith("login wall"):
+            walls.add(ats.host(job["url"]))
+    for site in sorted(walls):
+        out(f"\n>>> {site} wants you logged in before it shows the Apply link. Log in once, by hand:\n"
+            f"      .\\.venv\\Scripts\\python.exe -m jobbot.login https://{site}\n"
+            f"    then run this again.")
     return True
 
 
@@ -211,8 +225,10 @@ def main():
     args = ap.parse_args()
     conn = db.connect(args.db)
     if args.retry:
-        n = conn.execute("UPDATE jobs SET status='queued', skip_reason=NULL WHERE status='skipped' "
-                         "AND skip_reason LIKE 'apply link not resolved%'").rowcount
+        n = conn.execute("UPDATE jobs SET status='queued', skip_reason=NULL, apply_url=NULL, ats=NULL "
+                         "WHERE status='skipped' AND (skip_reason LIKE 'apply link not resolved%' "
+                         "OR skip_reason LIKE 'unsupported ATS: accounts.%' "
+                         "OR skip_reason LIKE 'unsupported ATS: login.%' OR skip_reason LIKE 'unsupported ATS: appleid.%')").rowcount
         conn.commit()
         print(f"Re-queued {n} posting(s).")
     jobs = conn.execute("SELECT id, board, title, company, url FROM jobs WHERE apply_url IS NULL AND board != 'getonbrd' AND "

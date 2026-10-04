@@ -221,3 +221,29 @@ def test_closing_real_chrome_is_reported_as_closed(server, session):
     with pytest.raises(Exception) as e:
         resolve.resolve_url(session, server + "/direct", wait=0.2)
     assert resolve.is_closed_error(e.value)
+
+
+def test_sign_in_pages_are_a_login_wall_not_an_ats():
+    assert ats.is_login("https://accounts.google.com/v3/signin/identifier?x=1")
+    assert ats.is_login("https://github.com/login?return_to=x")
+    assert not ats.is_login("https://github.com/acme/careers")
+    assert not ats.is_login("https://jobs.lever.co/acme/1/apply")
+
+
+def test_login_wall_keeps_posting_and_tells_you_to_log_in(conn):
+    jobs = [{"id": 1, "title": "J1", "company": "Co", "url": "https://himalayas.app/companies/co/jobs/j1"}]
+    lines = []
+    resolve.process(conn, None, jobs, 0, out=lines.append,
+                    resolver=lambda *a, **k: (None, "login wall: log in to himalayas.app first"))
+    assert row(conn, 1)["status"] == "queued"
+    assert any("jobbot.login https://himalayas.app" in l for l in lines)
+
+
+def test_attach_picks_the_new_tab_even_right_after_closing_old_ones(server, session):
+    if not session.can_detach:
+        pytest.skip("only real Chrome opens tabs from outside")
+    for path in ("/none", "/direct", "/spanish-job"):
+        tab = session.open_tab(server + path)
+        page = session.attach(tab)
+        page.wait_for_load_state("domcontentloaded")
+        assert page.url.endswith(path)

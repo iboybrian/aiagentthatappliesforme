@@ -19,6 +19,9 @@ KNOWN = {
 SUPPORTED = {"greenhouse", "lever", "ashby", "getonbrd"}
 FORBIDDEN = {"linkedin", "indeed"}
 
+# Sign-in pages. Landing here means the board wants you logged in; it is never the employer's form.
+LOGIN_HOSTS = {"accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "login.live.com"}
+
 
 def detect(url: str | None) -> str | None:
     host = urlparse(url or "").netloc.lower().split(":")[0]
@@ -30,3 +33,7 @@ def detect(url: str | None) -> str | None:
 
 def host(url: str | None) -> str:
     return urlparse(url or "").netloc.lower().removeprefix("www.")
+
+
+def is_login(url: str | None) -> bool:
+    return host(url) in LOGIN_HOSTS or (host(url) == "github.com" and urlparse(url).path.startswith("/login"))

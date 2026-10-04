@@ -150,10 +150,25 @@ class Chrome(Session):
                 raise
             except Exception:
                 pass
+        # Closing is asynchronous; wait so a dying tab is never mistaken for the new one.
+        gone = {t["id"] for t in old}
+        deadline = time.time() + 5
+        while time.time() < deadline and gone & {t["id"] for t in self.tabs()}:
+            time.sleep(0.2)
         return new["id"]
 
+    def _target_id(self, page) -> str | None:
+        try:
+            cdp = self.ctx.new_cdp_session(page)
+            try:
+                return cdp.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+            finally:
+                cdp.detach()
+        except Exception:
+            return None
+
     def attach(self, tab_id: str | None = None):
-        """Connect, and point `page` at the given tab (by its current URL)."""
+        """Connect, and point `page` at the given tab."""
         if self.browser is None:
             try:
                 self.browser = self.p.chromium.connect_over_cdp(f"http://127.0.0.1:{self.port}")
@@ -162,9 +177,11 @@ class Chrome(Session):
                     raise BrowserClosed() from e
                 raise
             self.ctx = self.browser.contexts[0]
-        want = self.tab(tab_id)["url"] if tab_id and self.tab(tab_id) else None
         pages = self.ctx.pages or [self.ctx.new_page()]
-        self.page = next((pg for pg in pages if want and pg.url == want), pages[-1])
+        match = [pg for pg in pages if tab_id and self._target_id(pg) == tab_id]
+        if tab_id and not match:
+            raise BrowserClosed("the posting's tab has been closed")
+        self.page = match[0] if match else pages[-1]
         return self.page
 
     def detach(self):
