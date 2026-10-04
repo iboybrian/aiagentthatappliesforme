@@ -10,24 +10,23 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
-from jobbot.browser import launch
+from jobbot.browser import start
 
 
 def main() -> None:
     url = sys.argv[1] if len(sys.argv) > 1 else "https://www.getonbrd.com"
     with sync_playwright() as p:
-        ctx = launch(p, headless=False)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto(url)
+        session = start(p, headless=False, url=url)
         print("Log in in the browser window. Close the window when you're done; the session is saved.")
         try:
-            ctx.wait_for_event("close", timeout=0)
+            if session.can_detach:
+                session.wait_closed()
+            else:
+                session.ctx.wait_for_event("close", timeout=0)
         except KeyboardInterrupt:
             pass
-        try:
-            ctx.close()
-        except Exception:
-            pass
+        finally:
+            session.close()
 
 
 if __name__ == "__main__":

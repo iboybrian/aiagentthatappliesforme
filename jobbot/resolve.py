@@ -17,7 +17,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 from jobbot import ats, db
-from jobbot.browser import launch
+from jobbot.browser import BrowserClosed, start
 
 # Cloudflare shows its check in the browser's language, so match the title in several languages,
 # and also look for markup that only the challenge page has (language independent).
@@ -41,14 +41,18 @@ def is_challenge(page) -> bool:
         return False
 
 
+def human_prompt(url: str, seconds: float) -> str:
+    return (f"   >>> Human check on {ats.host(url)}. Click the checkbox in the browser window and LEAVE THE WINDOW OPEN: "
+            f"the program continues by itself (waiting up to {seconds:.0f}s)...")
+
+
 def wait_for_human(page, seconds: float, out=print) -> bool:
     """True once the check is gone. Waits up to `seconds` for a person to solve it in the visible window."""
     if not is_challenge(page):
         return True
     if seconds <= 0:
         return False
-    out(f"   >>> Human check on {ats.host(page.url)}. Click the checkbox in the browser window and LEAVE THE WINDOW OPEN: "
-        f"the program continues by itself (waiting up to {seconds:.0f}s)...")
+    out(human_prompt(page.url, seconds))
     deadline = time.time() + seconds
     while time.time() < deadline:
         page.wait_for_timeout(1500)
@@ -56,6 +60,40 @@ def wait_for_human(page, seconds: float, out=print) -> bool:
             page.wait_for_timeout(1500)
             return True
     return False
+
+
+def tab_in_challenge(session, tab_id: str) -> bool:
+    tab = session.tab(tab_id)
+    if tab is None:
+        raise BrowserClosed("the posting's tab has been closed")
+    return bool(CHALLENGE_TITLE.search(tab.get("title") or ""))
+
+
+def open_page(session, url: str, wait: float, human_wait: float, out=print):
+    """Load url and get past any human check. Returns the page, or None while the check is unsolved.
+
+    With real Chrome the bot opens the page while disconnected and stays disconnected until
+    the check is gone, so the check sees an ordinary browser and stops looping.
+    """
+    if session.can_detach:
+        tab = session.open_tab(url)
+        time.sleep(wait)
+        if tab_in_challenge(session, tab):
+            if human_wait <= 0:
+                return None
+            out(human_prompt(url, human_wait))
+            deadline = time.time() + human_wait
+            while tab_in_challenge(session, tab):
+                if time.time() > deadline:
+                    return None
+                time.sleep(1.5)
+            time.sleep(2)
+        page = session.attach(tab)
+    else:
+        page = session.page
+        page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_timeout(wait * 1000)
+    return page if wait_for_human(page, human_wait, out) else None
 
 
 def find_apply(page):
@@ -66,13 +104,13 @@ def find_apply(page):
     return None
 
 
-def resolve_url(ctx, page, url: str, wait: float = 4.0, timeout: float = 12.0, retry_after: float = 5.0,
+def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, retry_after: float = 5.0,
                 human_wait: float = 0.0, out=print):
     """Returns (destination_url or None, note). Never submits anything."""
-    page.goto(url, wait_until="domcontentloaded", timeout=45000)
-    page.wait_for_timeout(wait * 1000)
-    if not wait_for_human(page, human_wait, out):
+    page = open_page(session, url, wait, human_wait, out)
+    if page is None:
         return None, "captcha"
+    ctx = session.ctx
     btn = find_apply(page)
     if btn is None:
         return None, f"no Apply button found (page title: {page.title()[:50]!r})"
@@ -143,15 +181,15 @@ def apply_result(conn, job_id: int, dest: str | None, note: str) -> str:
 
 
 def is_closed_error(e: Exception) -> bool:
-    return "has been closed" in str(e) or "Target closed" in str(e)
+    return isinstance(e, BrowserClosed) or "has been closed" in str(e) or "Target closed" in str(e)
 
 
-def process(conn, ctx, page, jobs, human_wait: float, out=print, resolver=None) -> bool:
+def process(conn, session, jobs, human_wait: float, out=print, resolver=None) -> bool:
     """Resolve each posting. Returns False if the browser window was closed (everything left is untouched)."""
     resolver = resolver or resolve_url
     for job in jobs:
         try:
-            dest, note = resolver(ctx, page, job["url"], human_wait=human_wait, out=out)
+            dest, note = resolver(session, job["url"], human_wait=human_wait, out=out)
         except Exception as e:
             if is_closed_error(e):
                 out("\nThe browser window was closed, so the run stopped. Nothing was discarded; "
@@ -184,13 +222,11 @@ def main():
         print("Nothing to resolve (no queued postings without an apply link).")
         return
     with sync_playwright() as p:
-        ctx = launch(p, headless=args.headless)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        process(conn, ctx, page, jobs, args.human_wait)
+        session = start(p, headless=args.headless)
         try:
-            ctx.close()
-        except Exception:
-            pass
+            process(conn, session, jobs, args.human_wait)
+        finally:
+            session.close()
 
 
 if __name__ == "__main__":

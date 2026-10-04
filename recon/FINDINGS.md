@@ -237,3 +237,11 @@ Expectation (unverified): a solved check stores a clearance cookie in
 `.browser-profile`, so one solve should cover several postings on the same site
 for a while. The scheduled run therefore needs a Telegram ping when the
 clearance has expired.
+
+Follow-up (2026-10-04): on the home PC the checkbox kept coming back after
+every click. That is Cloudflare spotting a Playwright-driven Chrome (the
+automation flag and the debugger attached to the page). Fix: visible runs now
+start installed Chrome as an ordinary program (`jobbot.browser.start`), open
+each page while the bot is disconnected, watch the tab title from outside the
+page, and connect only after the check is gone. Headless runs and tests can
+still use Playwright's own launch (`JOBBOT_BROWSER=playwright` forces it).

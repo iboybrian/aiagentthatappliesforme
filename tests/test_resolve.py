@@ -98,77 +98,78 @@ def server():
     srv.shutdown()
 
 
-@pytest.fixture
-def browser_ctx(tmp_path, monkeypatch):
+@pytest.fixture(params=["playwright", "chrome"])
+def session(request, tmp_path, monkeypatch):
+    """Every browser test runs twice: Playwright-launched, and real Chrome attached over CDP."""
     import os
     exe = "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
     if not os.path.exists(exe):
         pytest.skip("sandbox chromium not available")
     monkeypatch.setenv("JOBBOT_CHROME_PATH", exe)
     from playwright.sync_api import sync_playwright
-    from jobbot.browser import launch
+    from jobbot import browser
     with sync_playwright() as p:
-        ctx = launch(p, headless=True, profile=str(tmp_path / "prof"))
-        yield ctx, (ctx.pages[0] if ctx.pages else ctx.new_page())
-        ctx.close()
+        if request.param == "playwright":
+            s = browser.Playwright(p, headless=True, profile=str(tmp_path / "prof"))
+        else:
+            root = ["--no-sandbox"] if hasattr(os, "geteuid") and os.geteuid() == 0 else []
+            s = browser.Chrome(p, exe, profile=str(tmp_path / "prof"), headless=True, extra_args=root)
+        yield s
+        s.close()
 
 
-def test_resolve_direct_link_without_clicking(server, browser_ctx):
-    ctx, page = browser_ctx
-    dest, note = resolve.resolve_url(ctx, page, server + "/direct", wait=0.2)
+def current_page(session):
+    return session.page if session.page else session.attach()
+
+
+def test_resolve_direct_link_without_clicking(server, session):
+    dest, note = resolve.resolve_url(session, server + "/direct", wait=0.2)
     assert dest == "https://jobs.lever.co/acme/123/apply" and note == "direct link"
 
 
-def test_resolve_click_follows_js_redirect_to_other_host(server, browser_ctx):
-    ctx, page = browser_ctx
-    dest, note = resolve.resolve_url(ctx, page, server + "/click", wait=0.2, timeout=6, retry_after=3)
+def test_resolve_click_follows_js_redirect_to_other_host(server, session):
+    dest, note = resolve.resolve_url(session, server + "/click", wait=0.2, timeout=6, retry_after=3)
     assert dest and dest.startswith("http://127.0.0.2:") and dest.endswith("/dest") and note == "clicked", (dest, note)
 
 
-def test_resolve_popup_tab_is_followed_and_closed(server, browser_ctx):
-    ctx, page = browser_ctx
-    before = len(ctx.pages)
-    dest, note = resolve.resolve_url(ctx, page, server + "/popup", wait=0.2, timeout=8, retry_after=6)
+def test_resolve_popup_tab_is_followed_and_closed(server, session):
+    dest, note = resolve.resolve_url(session, server + "/popup", wait=0.2, timeout=8, retry_after=6)
     assert dest and dest.startswith("http://127.0.0.2:") and note == "clicked", (dest, note)
-    assert len(ctx.pages) == before
+    assert len(session.ctx.pages) == 1  # the popup was closed
 
 
-def test_resolve_same_host_destination_counts_as_a_wall(server, browser_ctx):
-    ctx, page = browser_ctx
-    dest, note = resolve.resolve_url(ctx, page, server + "/samehost", wait=0.2, timeout=2, retry_after=1)
+def test_resolve_same_host_destination_counts_as_a_wall(server, session):
+    dest, note = resolve.resolve_url(session, server + "/samehost", wait=0.2, timeout=2, retry_after=1)
     assert dest is None and "stayed" in note
 
 
-def test_resolve_no_button_and_wall(server, browser_ctx):
-    ctx, page = browser_ctx
-    dest, note = resolve.resolve_url(ctx, page, server + "/none", wait=0.2)
+def test_resolve_no_button_and_wall(server, session):
+    dest, note = resolve.resolve_url(session, server + "/none", wait=0.2)
     assert dest is None and note.startswith("no Apply button found")
-    dest, note = resolve.resolve_url(ctx, page, server + "/wall", wait=0.2, timeout=2, retry_after=1)
+    dest, note = resolve.resolve_url(session, server + "/wall", wait=0.2, timeout=2, retry_after=1)
     assert dest is None and "stayed" in note
 
 
-def test_challenge_is_reported_not_treated_as_missing_button(server, browser_ctx):
-    ctx, page = browser_ctx
-    assert resolve.resolve_url(ctx, page, server + "/challenge", wait=0.2, human_wait=0) == (None, "captcha")
-    dest, note = resolve.resolve_url(ctx, page, server + "/challenge", wait=0.2, human_wait=3, out=lambda *_: None)
+def test_challenge_is_reported_not_treated_as_missing_button(server, session):
+    assert resolve.resolve_url(session, server + "/challenge", wait=0.2, human_wait=0) == (None, "captcha")
+    dest, note = resolve.resolve_url(session, server + "/challenge", wait=0.2, human_wait=3, out=lambda *_: None)
     assert (dest, note) == (None, "captcha")  # nobody solved it, so it stays unresolved
 
 
-def test_waits_for_a_person_to_solve_the_check(server, browser_ctx):
-    ctx, page = browser_ctx
-    dest, note = resolve.resolve_url(ctx, page, server + "/solving", wait=0.2, human_wait=15, out=lambda *_: None)
+def test_waits_for_a_person_to_solve_the_check(server, session):
+    dest, note = resolve.resolve_url(session, server + "/solving", wait=0.2, human_wait=15, out=lambda *_: None)
     assert dest == "https://jobs.lever.co/acme/1/apply" and note == "direct link"
 
 
-def test_challenge_detected_in_spanish_and_by_markup_but_not_on_normal_pages(server, browser_ctx):
-    ctx, page = browser_ctx
+def test_challenge_detected_in_spanish_and_by_markup_but_not_on_normal_pages(server, session):
+    page = current_page(session)
     for path in ("/challenge-es", "/challenge-dom"):
         page.goto(server + path)
         assert resolve.is_challenge(page), path
     page.goto(server + "/spanish-job")
     assert not resolve.is_challenge(page)
-    assert resolve.resolve_url(ctx, page, server + "/challenge-es", wait=0.2, human_wait=0) == (None, "captcha")
-    dest, _ = resolve.resolve_url(ctx, page, server + "/spanish-job", wait=0.2)
+    assert resolve.resolve_url(session, server + "/challenge-es", wait=0.2, human_wait=0) == (None, "captcha")
+    dest, _ = resolve.resolve_url(session, server + "/spanish-job", wait=0.2)
     assert dest == "https://jobs.lever.co/acme/1/apply"
 
 
@@ -177,11 +178,11 @@ def test_closed_browser_stops_the_run_without_touching_the_rest(conn):
     jobs = [{"id": j["id"], "title": j["title"], "company": j["company"], "url": f"u{j['id']}"} for j in jobs]
     seen, lines = [], []
 
-    def resolver(ctx, page, url, human_wait, out):
+    def resolver(session, url, human_wait, out):
         seen.append(url)
         raise Exception("Page.wait_for_timeout: Target page, context or browser has been closed")
 
-    assert resolve.process(conn, None, None, jobs, 0, out=lines.append, resolver=resolver) is False
+    assert resolve.process(conn, None, jobs, 0, out=lines.append, resolver=resolver) is False
     assert seen == ["u1"]  # stopped at the first job, did not try the others
     assert [r[0] for r in conn.execute("SELECT status FROM jobs ORDER BY id LIMIT 3")] == ["queued"] * 3
     assert all(r[0] is None for r in conn.execute("SELECT note FROM jobs LIMIT 3"))
@@ -191,11 +192,32 @@ def test_closed_browser_stops_the_run_without_touching_the_rest(conn):
 def test_other_errors_are_per_posting_and_never_discard(conn):
     jobs = [{"id": i, "title": f"J{i}", "company": "Co", "url": f"u{i}"} for i in (1, 2)]
 
-    def resolver(ctx, page, url, human_wait, out):
+    def resolver(session, url, human_wait, out):
         if url == "u1":
             raise ValueError("boom")
         return "https://jobs.lever.co/a/b/apply", "direct link"
 
-    assert resolve.process(conn, None, None, jobs, 0, out=lambda *_: None, resolver=resolver) is True
+    assert resolve.process(conn, None, jobs, 0, out=lambda *_: None, resolver=resolver) is True
     assert row(conn, 1)["status"] == "queued" and "boom" in row(conn, 1)["note"]
     assert row(conn, 2)["ats"] == "lever"
+
+
+def test_real_chrome_is_disconnected_while_a_person_solves_the_check(server, session):
+    if not session.can_detach:
+        pytest.skip("only real Chrome can detach")
+    attached_during_prompt = []
+    dest, note = resolve.resolve_url(session, server + "/solving", wait=0.2, human_wait=15,
+                                     out=lambda *_: attached_during_prompt.append(session.browser is not None))
+    assert attached_during_prompt == [False]
+    assert dest == "https://jobs.lever.co/acme/1/apply" and note == "direct link"
+    assert session.page.evaluate("navigator.webdriver") is False
+
+
+def test_closing_real_chrome_is_reported_as_closed(server, session):
+    if not session.can_detach:
+        pytest.skip("only real Chrome runs as its own program")
+    session.proc.terminate()
+    session.proc.wait(10)
+    with pytest.raises(Exception) as e:
+        resolve.resolve_url(session, server + "/direct", wait=0.2)
+    assert resolve.is_closed_error(e.value)
