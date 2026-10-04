@@ -1,0 +1,348 @@
+"""Decide what to put in each field of an application form.
+
+Every answer comes from candidate_facts.yaml, from a fixed rule, or from the
+LLM drafting text that may only use the facts file and the chosen resume.
+Nothing here touches a browser; the per-ATS fillers read the form into Field
+objects, call plan(), and type what comes back.
+
+Order of precedence for each field:
+  1. Protected-attribute questions (gender, race, disability, veteran...):
+     never answered, except Hispanic/Latino = the value in facts.eeo.
+     Optional ones stay blank; required ones are asked to the user.
+  2. Work authorization for a country the candidate is not authorized in:
+     the whole application is skipped (decision 2026-10-04).
+  3. Identity and link fields straight from the facts file.
+  4. Salary from the floor and the posted range.
+  5. Everything else: one LLM call, grounded in facts + resume + posting.
+"""
+
+import json
+import re
+from dataclasses import dataclass, field
+
+import yaml
+
+from jobbot import llm
+from jobbot.facts import PLACEHOLDER
+
+# Labels that ask about protected attributes. "pronoun" sits here because it is about gender identity.
+PROTECTED = re.compile(
+    r"\b(gender|sex|pronouns?|race|racial|ethnicity|ethnic|hispanic|latin[oax]|veterans?|military status|"
+    r"disabled|disability|disabilities|sexual orientation|transgender|lgbtq?\+?|date of birth|birth ?date|age|"
+    r"religion|religious|marital status|pregnant|pregnancy|national origin)\b", re.I)
+HISPANIC = re.compile(r"hispanic|latin[oax]", re.I)
+
+# "Are you legally authorized to work in the United States?" and friends.
+WORK_AUTH = re.compile(r"(authori[sz]ed|eligible|permitted|legally able|right) to work\b", re.I)
+RESIDENCE = re.compile(r"\b(reside|residing|live|living|located|based|resident)\s+(in|of)\b", re.I)
+# Short forms only count in capitals ("US"), so the pronoun "us" never matches.
+PLACES = [
+    (re.compile(r"united states|\bamerica\b", re.I), "United States"),
+    (re.compile(r"(?<![A-Za-z])(US|U\.S\.?|USA|U\.S\.A\.)(?![A-Za-z])"), "United States"),
+    (re.compile(r"\bcanad(a|ian)\b", re.I), "Canada"),
+    (re.compile(r"united kingdom|\bbritain\b|(?<![A-Za-z])(UK|U\.K\.)(?![A-Za-z])", re.I), "United Kingdom"),
+    (re.compile(r"european union|(?<![A-Za-z])(EU|E\.U\.)(?![A-Za-z])"), "European Union"),
+]
+SPONSORSHIP = re.compile(r"sponsor", re.I)
+SALARY = re.compile(r"salary|compensation|pay expectation|rate expectation|desired (pay|rate)|expected (pay|rate)|"
+                    r"hourly rate|monthly rate", re.I)
+HEARD = re.compile(r"how did you (hear|find|learn)|where did you (hear|find|see|learn)|referral source|^source\b", re.I)
+RESUME_FILE = re.compile(r"resume|r[ée]sum[ée]|\bcv\b|curriculum", re.I)
+COVER_FILE = re.compile(r"cover letter", re.I)
+
+# label regex -> how to get the value from the facts file
+IDENTITY = [
+    (re.compile(r"^\s*(legal )?first name|given name", re.I), "first_name"),
+    (re.compile(r"^\s*preferred (first )?name", re.I), "first_name"),
+    (re.compile(r"^\s*(legal )?last name|surname|family name", re.I), "last_name"),
+    (re.compile(r"^\s*(full |legal )?name\b", re.I), "full_name"),
+    (re.compile(r"e-?mail", re.I), "email"),
+    (re.compile(r"phone|mobile|whats ?app", re.I), "phone"),
+    (re.compile(r"linkedin", re.I), "links.linkedin"),
+    (re.compile(r"github", re.I), "links.github"),
+    (re.compile(r"portfolio|personal (web)?site|^\s*website", re.I), "links.portfolio"),
+    (re.compile(r"^\s*country\b|country of residence", re.I), "country"),
+    (re.compile(r"^\s*(location|city|current location)\b", re.I), "city"),
+]
+
+BOARD_NAMES = {"himalayas": "Himalayas", "getonbrd": "Get on Board", "weworkremotely": "We Work Remotely",
+               "torre": "Torre", "latojobs": "LatoJobs", "builtin": "Built In", "n8n": "n8n Community"}
+
+# The first applications with LLM-written open answers go to the user for approval (decision 2026-10-04).
+REVIEW_FIRST_N = 10
+
+
+@dataclass
+class Field:
+    key: str                  # stable id inside the form (element id or name)
+    label: str
+    kind: str = "text"        # text | textarea | select | file | checkbox | radio
+    required: bool = False
+    options: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Answer:
+    value: str | None
+    source: str               # facts | facts_llm | rule | telegram | left_blank
+    ref: str | None = None    # facts path(s) behind the answer
+    ask: str | None = None    # set when the user must answer: the reason
+    review: bool = False      # LLM-written open text, shown to the user while trust is being built
+
+
+@dataclass
+class Plan:
+    answers: dict[str, Answer]
+    knockout: str | None = None   # reason to skip the application altogether
+
+    @property
+    def asks(self) -> dict[str, Answer]:
+        return {k: a for k, a in self.answers.items() if a.ask}
+
+
+def known(value) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip()) and not PLACEHOLDER.match(value)
+    return True
+
+
+def lookup(facts: dict, path: str):
+    node = facts
+    for part in path.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node if known(node) else None
+
+
+def identity_value(facts: dict, what: str) -> str | None:
+    ident = facts.get("identity") or {}
+    full = ident.get("full_name") if known(ident.get("full_name")) else None
+    if what == "first_name":
+        return ident.get("first_name") if known(ident.get("first_name")) else (full.split()[0] if full else None)
+    if what == "last_name":
+        if known(ident.get("last_name")):
+            return ident["last_name"]
+        return (" ".join(full.split()[1:]) or None) if full else None
+    if what == "full_name":
+        return full
+    return lookup(ident, what)
+
+
+def pick(options: list[str], *wanted: str) -> str | None:
+    """The option that matches one of `wanted` (exact, then prefix, then whole word), case-insensitive."""
+    low = [(o, o.strip().lower()) for o in options]
+    for w in wanted:
+        w = w.lower()
+        for o, l in low:
+            if l == w:
+                return o
+        for o, l in low:
+            if l.startswith(w):
+                return o
+        for o, l in low:
+            if re.search(rf"\b{re.escape(w)}\b", l):
+                return o
+    return None
+
+
+def place_of(label: str, pattern) -> str | None:
+    """The country a work-authorization or residence question names, if it is one we recognize."""
+    if not pattern.search(label):
+        return None
+    for place_re, canon in PLACES:
+        if place_re.search(label):
+            return canon
+    return None
+
+
+def authorized_places(facts: dict) -> set[str]:
+    places = (facts.get("work_authorization") or {}).get("authorized_to_work_in") or []
+    out = set()
+    for p in places:
+        out.add(next((canon for r, canon in PLACES if r.search(str(p))), str(p)))
+    return out
+
+
+def protected_answer(f: Field, facts: dict) -> Answer:
+    eeo = facts.get("eeo") or {}
+    # A race/ethnicity list that offers "Hispanic or Latino" is the same question (consent given 2026-10-01).
+    asks_hispanic = HISPANIC.search(f.label) or (re.search(r"\b(race|ethnicity)\b", f.label, re.I)
+                                                  and any(HISPANIC.search(o) for o in f.options))
+    if asks_hispanic and known(eeo.get("hispanic_or_latino")):
+        said = str(eeo["hispanic_or_latino"])
+        if f.kind in ("select", "radio"):
+            yes = said.lower() in ("yes", "true")
+            choice = pick(f.options, "hispanic or latino", "hispanic/latino", "hispanic", "latino") if yes else None
+            choice = choice or pick(f.options, said)
+            if choice:
+                return Answer(choice, "facts", "eeo.hispanic_or_latino")
+        else:
+            return Answer(said, "facts", "eeo.hispanic_or_latino")
+    if f.required:
+        return Answer(None, "telegram", ask="protected attribute: never answered automatically")
+    return Answer(None, "left_blank", "eeo (protected attribute, left blank)")
+
+
+def salary_answer(f: Field, facts: dict, job: dict) -> Answer:
+    sal = facts.get("salary") or {}
+    floor = sal.get("floor_per_month")
+    if not known(floor):
+        return Answer(None, "telegram", ask="salary floor missing in facts file")
+    floor = float(floor)
+    lo, hi = job.get("salary_min"), job.get("salary_max")
+    period = (job.get("salary_period") or "").lower()
+    per_month = {"annual": 1 / 12, "year": 1 / 12, "yearly": 1 / 12, "month": 1, "monthly": 1,
+                 "hour": 160, "hourly": 160}.get(period)
+    monthly = floor
+    ref = "salary.floor_per_month"
+    if lo and hi and per_month and (job.get("salary_currency") or "USD").upper() == "USD":
+        lo_m, hi_m = lo * per_month, hi * per_month
+        gap = has_gap(sal.get("known_gaps") or [], job.get("description") or "")
+        target = lo_m + (hi_m - lo_m) * (0.25 if gap else 0.5)
+        monthly = max(floor, target)
+        ref = "salary.floor_per_month + posted range" + (" (low end: documented gap)" if gap else " (midpoint)")
+    yearly = round(monthly * 12 / 1000) * 1000
+    monthly = round(monthly / 50) * 50
+    if f.kind in ("select", "radio"):
+        return Answer(None, "telegram", ref, ask=f"salary as a choice list; target USD {monthly:,.0f}/month")
+    if re.search(r"hour", f.label, re.I):
+        return Answer(f"USD {monthly / 160:,.0f} per hour", "rule", ref)
+    if re.search(r"annual|year|base salary", f.label, re.I):
+        return Answer(f"USD {yearly:,.0f} per year", "rule", ref)
+    return Answer(f"USD {monthly:,.0f} per month (USD {yearly:,.0f} per year)", "rule", ref)
+
+
+def has_gap(gaps: list, description: str) -> bool:
+    text = description.lower()
+    for g in gaps:
+        for term in re.findall(r"\b[A-Z]{2,5}\b", str(g)) + re.findall(r"[a-z]{6,}", str(g).lower()):
+            if re.search(rf"\b{re.escape(term.lower())}\b", text) and term.lower() not in ("systems", "system"):
+                return True
+    return False
+
+
+def rule_answer(f: Field, facts: dict, job: dict, resume_file: str | None) -> Answer | None:
+    """Answer from a fixed rule, or None if the field needs the LLM."""
+    label = f.label.strip()
+    if f.kind == "file":
+        if COVER_FILE.search(label):
+            return Answer(None, "left_blank") if not f.required else Answer(None, "telegram", ask="cover letter file required")
+        if RESUME_FILE.search(label) or f.key.lower() in ("resume", "cv"):
+            return Answer(resume_file, "rule", "resumes") if resume_file else Answer(None, "telegram", ask="resume PDF not found")
+        return Answer(None, "left_blank") if not f.required else Answer(None, "telegram", ask="file upload required")
+    if SPONSORSHIP.search(label):
+        need = (facts.get("work_authorization") or {}).get("needs_visa_sponsorship_to_relocate")
+        if not known(need):
+            return Answer(None, "telegram", ask="visa sponsorship: not set in facts file")
+        yes = need is True or str(need).lower() in ("yes", "true")
+        value = (pick(f.options, "yes") if yes else pick(f.options, "no")) if f.options else ("Yes" if yes else "No")
+        return Answer(value, "facts", "work_authorization.needs_visa_sponsorship_to_relocate")
+    if HEARD.search(label):
+        name = BOARD_NAMES.get(job.get("board") or "", (job.get("board") or "").title())
+        if f.options:
+            choice = pick(f.options, name, "job board", "online job board", "other", "website", "internet")
+            return Answer(choice, "rule", "board") if choice else None
+        return Answer(name, "rule", "board")
+    if SALARY.search(label):
+        return salary_answer(f, facts, job)
+    for pattern, what in IDENTITY:
+        if f.kind in ("text", "select") and pattern.search(label):
+            value = identity_value(facts, what) if "." not in what else lookup(facts.get("identity") or {}, what)
+            if what == "country" and value and f.options:
+                value = pick(f.options, value)
+            if value is None:
+                if what.startswith("links.") and not f.required:
+                    return Answer(None, "left_blank", f"identity.{what}")
+                return Answer(None, "telegram", f"identity.{what}", ask=f"missing in facts file: identity.{what}")
+            return Answer(str(value), "facts", f"identity.{what}")
+    return None
+
+
+DRAFT_RULES = """You fill in a job application for the candidate. You get the candidate's facts file \
+(the only source of truth), the resume they are applying with, the job posting, and a list of form fields.
+
+Rules:
+- Use ONLY what the facts file and the resume say. Never invent employers, dates, numbers, tools, \
+certifications or outcomes. A value of TODO or CONFIRM, or an entry with confirmed: false, is UNKNOWN.
+- If a field cannot be answered truthfully from those sources, return status "missing" and write \
+`question` as one short question the candidate can answer to fill it.
+- For a field with options, `answer` must be exactly one of the options, copied character for character.
+- Open questions: first person, plain and specific, 60-150 words unless the field obviously wants less. \
+Tie the answer to this company and role using the posting. No buzzwords, no flattery.
+- Yes/no questions about a skill or experience: answer Yes only if the sources show it.
+- Years of experience: use the numbers from the facts file `skills.*.since` (today is [TODAY]); never round up.
+- `refs`: the facts-file paths (like employment[1], skills.sql, projects[0]) or "resume" that back the answer.
+- Write in the language of the question.
+
+Return JSON: {"answers": [{"key": "...", "status": "ok" | "missing", "answer": "...", "refs": ["..."], \
+"question": "..."}]} with one entry per field, same keys."""
+
+
+def facts_for_llm(facts: dict) -> str:
+    """The facts file without the parts the LLM must never use (protected attributes, legal waivers)."""
+    safe = {k: v for k, v in facts.items() if k not in ("eeo", "legal_waivers")}
+    return yaml.safe_dump(safe, allow_unicode=True, sort_keys=False)
+
+
+def draft(client, model: str, fields: list[Field], facts: dict, resume_text: str, posting: str,
+          today: str, attempts: int = 2) -> dict[str, Answer]:
+    system = "\n\n".join([DRAFT_RULES.replace("[TODAY]", today), "=== FACTS FILE ===\n" + facts_for_llm(facts),
+                          "=== RESUME ===\n" + resume_text])
+    user = "=== JOB POSTING ===\n" + posting + "\n\n=== FIELDS ===\n" + json.dumps(
+        [{"key": f.key, "label": f.label, "kind": f.kind, "required": f.required, **({"options": f.options} if f.options else {})}
+         for f in fields], ensure_ascii=False)
+    last = None
+    for _ in range(attempts):
+        try:
+            text, _usage = llm.complete_json(client, model, system, user)
+            items = {a.get("key"): a for a in json.loads(text).get("answers", []) if isinstance(a, dict)}
+            break
+        except (llm.LLMError, json.JSONDecodeError, AttributeError) as e:
+            last = e
+    else:
+        raise llm.LLMError(f"could not draft answers: {last}")
+    out = {}
+    for f in fields:
+        a = items.get(f.key) or {}
+        value = (a.get("answer") or "").strip()
+        refs = ", ".join(a.get("refs") or []) or None
+        if a.get("status") != "ok" or not value or (f.options and value not in f.options):
+            if f.required:
+                q = a.get("question") or f"How should I answer: {f.label}"
+                out[f.key] = Answer(None, "telegram", refs, ask=f"missing: {q}")
+            else:
+                out[f.key] = Answer(None, "left_blank", refs)
+            continue
+        out[f.key] = Answer(value, "facts_llm", refs, review=f.kind == "textarea" or len(value) > 200)
+    return out
+
+
+def plan(fields: list[Field], facts: dict, job: dict, resume_file: str | None = None, resume_text: str = "",
+         posting: str = "", client=None, model: str | None = None, today: str = "") -> Plan:
+    answers: dict[str, Answer] = {}
+    authorized = authorized_places(facts)
+    for f in fields:
+        place = place_of(f.label, WORK_AUTH) or place_of(f.label, RESIDENCE)
+        if place and place not in authorized:
+            return Plan(answers, knockout=f"form requires being authorized or based in {place}: {f.label[:80]}")
+    rest = []
+    for f in fields:
+        if PROTECTED.search(f.label) and not SALARY.search(f.label):
+            answers[f.key] = protected_answer(f, facts)
+            continue
+        a = rule_answer(f, facts, job, resume_file)
+        if a is None:
+            rest.append(f)
+        else:
+            answers[f.key] = a
+    if rest:
+        if client is None:
+            for f in rest:
+                answers[f.key] = Answer(None, "telegram" if f.required else "left_blank",
+                                        ask="no LLM available to draft this" if f.required else None)
+        else:
+            answers.update(draft(client, model or llm.model_name(), rest, facts, resume_text, posting, today))
+    return Plan(answers)
