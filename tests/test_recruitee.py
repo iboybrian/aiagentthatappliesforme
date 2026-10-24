@@ -100,3 +100,20 @@ def test_consent_current_salary_and_unknown_waiver():
     p = A.plan(fields, FACTS, {"company": "Unknown Co"})
     assert p.answers["x"].ask and "legal consent" in p.answers["x"].ask
     assert p.answers["cur"].ask and p.answers["exp"].value == "2500"
+
+
+def test_send_waits_for_form_to_go_away():
+    from playwright.sync_api import sync_playwright
+    from jobbot.apply import send
+    with sync_playwright() as p:
+        try:
+            b = p.chromium.launch(channel="chrome")
+        except Exception:
+            pytest.skip("Chrome not installed")
+        pg = b.new_page()
+        pg.set_content('<form onsubmit="event.preventDefault(); setTimeout(() => this.remove(), 300)">'
+                       '<button type="submit">Send</button></form>')
+        assert send(pg, recruitee, timeout=5)
+        pg.set_content('<form onsubmit="event.preventDefault()"><button type="submit">Send</button></form>')
+        assert not send(pg, recruitee, timeout=1)
+        b.close()

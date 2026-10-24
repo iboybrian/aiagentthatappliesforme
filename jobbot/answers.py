@@ -306,7 +306,8 @@ def rule_answer(f: Field, facts: dict, job: dict, resume_file: str | None) -> An
             if value is None:
                 if what.startswith("links.") and not f.required:
                     return Answer(None, "left_blank", f"identity.{what}")
-                return Answer(None, "telegram", f"identity.{what}", ask=f"missing in facts file: identity.{what}")
+                key = "city" if what == "city_country" else what  # city_country is built from city + country
+                return Answer(None, "telegram", f"identity.{key}", ask=f"missing in facts file: identity.{key}")
             return Answer(str(value), "facts", f"identity.{what}")
     return None
 

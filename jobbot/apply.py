@@ -3,11 +3,13 @@
     python -m jobbot.apply                 # dry run: fill one application, screenshot, never submit
     python -m jobbot.apply --limit 3
     python -m jobbot.apply --job 12        # one specific posting
+    python -m jobbot.apply --send          # same, then press Send after you type y
 
-Dry run is the only mode for now. It opens the form in your Chrome, works out
-every answer (jobbot.answers), types them in, saves a screenshot under
-data/screenshots/, logs every answer to the database, and prints them so you can
-check them. It never presses Send. The window stays open until you press Enter.
+It opens the form in your Chrome, works out every answer (jobbot.answers), types
+them in, saves a screenshot under data/screenshots/, logs every answer to the
+database, and prints them so you can check them. Without --send it never presses
+Send. With --send it asks y/N per application, and only offers when nothing is
+left for you to answer. The window stays open until you press Enter.
 """
 
 import argparse
@@ -64,7 +66,18 @@ def report(fields, plan, failed, out=print):
                 + (f": {a.ref}" if a and a.ref else "") + "]")
 
 
-def run_one(conn, session, job, facts_data, resume_texts, client, model, human_wait=150, out=print) -> str:
+def send(page, filler, timeout=180) -> bool:
+    """Press Send and wait for the form to go away. A visible hCaptcha is yours to solve in the window."""
+    filler.submit_button(page).click()
+    try:
+        filler.submit_button(page).wait_for(state="detached", timeout=timeout * 1000)
+        return True
+    except Exception:
+        return False
+
+
+def run_one(conn, session, job, facts_data, resume_texts, client, model, human_wait=150, out=print,
+            submit=False, confirm=input) -> str:
     filler = FILLERS[job["ats"]]
     page = resolve.open_page(session, job["apply_url"], wait=4, human_wait=human_wait, out=out)
     if page is None:
@@ -84,7 +97,7 @@ def run_one(conn, session, job, facts_data, resume_texts, client, model, human_w
     if plan.knockout:
         db.skip_job(conn, job["id"], plan.knockout)
         return f"SKIPPED ({plan.knockout[:90]})"
-    app_id = db.start_application(conn, job["id"], key, score, "dry_run")
+    app_id = db.start_application(conn, job["id"], key, score, "send" if submit else "dry_run")
     failed = filler.fill(page, fields, plan.answers)
     for f in fields:
         a = plan.answers[f.key]
@@ -102,7 +115,17 @@ def run_one(conn, session, job, facts_data, resume_texts, client, model, human_w
     report(fields, plan, failed, out)
     asks = len(plan.asks) + len(failed)
     out(f"   screenshot: {shot or 'failed'}")
-    return f"DRY RUN filled, {asks} question(s) for you" if asks else "DRY RUN filled, nothing missing"
+    if asks:
+        return f"NOT SENT, {asks} question(s) for you" if submit else f"DRY RUN filled, {asks} question(s) for you"
+    if not submit:
+        return "DRY RUN filled, nothing missing"
+    if confirm("   Send this application? [y/N] ").strip().lower() not in ("y", "yes", "s", "si"):
+        return "NOT SENT (you said no)"
+    out("   Sending. If a captcha shows up in the window, solve it there.")
+    if not send(page, filler):
+        return "SEND NOT CONFIRMED (form still on screen after 3 min; check the window)"
+    db.mark_submitted(conn, app_id)
+    return "SENT"
 
 
 def main():
@@ -111,6 +134,7 @@ def main():
     ap.add_argument("--limit", type=int, default=1)
     ap.add_argument("--job", type=int, help="fill this posting id only")
     ap.add_argument("--human-wait", type=float, default=150)
+    ap.add_argument("--send", action="store_true", help="press Send after you confirm each application")
     args = ap.parse_args()
     load_env()
     sys.stdout.reconfigure(errors="replace")
@@ -143,14 +167,15 @@ def main():
                     print(f"No filler for {job['ats'] or ats.host(job['apply_url'])}: {job['title']}")
                     continue
                 try:
-                    label = run_one(conn, session, job, facts_data, texts, client, llm.model_name(), args.human_wait)
+                    label = run_one(conn, session, job, facts_data, texts, client, llm.model_name(), args.human_wait,
+                                    submit=args.send)
                 except Exception as e:
                     if resolve.is_closed_error(e):
-                        print("\nThe browser window was closed, so the run stopped. Nothing was sent.")
+                        print("\nThe browser window was closed, so the run stopped.")
                         return
                     label = f"ERROR ({str(e)[:120]})"
                 print(f"==> {label}\n")
-            input("Nothing was sent. Look at the browser window, then press Enter here to close it...")
+            input(("" if args.send else "Nothing was sent. ") + "Look at the browser window, then press Enter here to close it...")
         finally:
             session.close()
 
