@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     status TEXT NOT NULL DEFAULT 'new',
     skip_reason TEXT,
     note TEXT,
+    notified_at TEXT,
     UNIQUE (board, external_id)
 );
 
@@ -91,8 +92,12 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
-    if "note" not in {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}:  # databases made before `note` existed
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
+    if "note" not in cols:  # databases made before `note` existed
         conn.execute("ALTER TABLE jobs ADD COLUMN note TEXT")
+        conn.commit()
+    if "notified_at" not in cols:  # databases made before Telegram notify existed
+        conn.execute("ALTER TABLE jobs ADD COLUMN notified_at TEXT")
         conn.commit()
     return conn
 
