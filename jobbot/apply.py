@@ -23,7 +23,7 @@ from playwright.sync_api import sync_playwright
 from jobbot import answers, ats, db, facts, llm, resolve, resumes, scoring
 from jobbot.browser import start
 from jobbot.env import load_env
-from jobbot.fillers import FILLERS
+from jobbot.fillers import FILLERS, MULTISTEP
 
 SHOTS = Path("data/screenshots")
 
@@ -31,7 +31,7 @@ SHOTS = Path("data/screenshots")
 def requeue_newly_supported(conn) -> int:
     """Postings skipped only because their ATS had no filler yet go back in the queue once it has one."""
     n = 0
-    for name in FILLERS:
+    for name in {**FILLERS, **MULTISTEP}:
         n += conn.execute("UPDATE jobs SET status='queued', skip_reason=NULL WHERE status='skipped' AND ats=? "
                           "AND skip_reason LIKE 'unsupported ATS:%'", (name,)).rowcount
     conn.commit()
@@ -128,6 +128,54 @@ def run_one(conn, session, job, facts_data, resume_texts, client, model, human_w
     return "SENT"
 
 
+def run_one_getonbrd(conn, session, job, facts_data, resume_texts, client, model, human_wait=150, out=print,
+                      submit=False, confirm=input) -> str:
+    """Same contract as run_one(), for GetOnBrd's multi-screen wizard (see jobbot.fillers.getonbrd)."""
+    from jobbot.fillers import getonbrd
+    page = resolve.open_page(session, job["apply_url"], wait=4, human_wait=human_wait, out=out)
+    if page is None:
+        return "PAUSED (human check not solved)"
+    key, score = best_resume(conn, job["id"])
+    try:
+        pdf = str(resumes.pdf_path(key))
+    except FileNotFoundError:
+        pdf = None
+    problem, logged = getonbrd.run_through_preview(
+        page, dict(job), facts_data, key, pdf, resume_texts.get(key, ""),
+        scoring.posting_text(job), client, model, date.today().isoformat(), out=out,
+    )
+    if problem:
+        if problem.startswith("knockout:"):
+            db.skip_job(conn, job["id"], problem[len("knockout: "):])
+            return f"SKIPPED ({problem[10:100]})"
+        return f"NOT SENT ({problem[:100]})" if submit else f"DRY RUN stopped ({problem[:100]})"
+    app_id = db.start_application(conn, job["id"], key, score, "send" if submit else "dry_run")
+    for label, value, source, ref in logged:
+        db.log_answer(conn, app_id, label, value, source, ref)
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    shot = SHOTS / f"application_{app_id}.png"
+    try:
+        page.screenshot(path=str(shot), full_page=True, timeout=15000)
+        conn.execute("UPDATE applications SET screenshot_path=? WHERE id=?", (str(shot), app_id))
+        conn.commit()
+    except Exception:
+        shot = None
+    out(f"\n{job['title']} - {job['company']}  (resume: {key}, fit {score})\n{job['apply_url']}")
+    for label, value, source, _ref in logged:
+        out(f"      {label[:70]}\n      " + (value[:300] if isinstance(value, str) else str(value)) + f"   [{source}]")
+    out(f"   screenshot: {shot or 'failed'}")
+    out("   Reached the preview screen. The real button is \"Enviar postulación ahora\".")
+    if not submit:
+        return "DRY RUN filled, reached preview (not sent)"
+    if confirm("   Send this application? [y/N] ").strip().lower() not in ("y", "yes", "s", "si"):
+        return "NOT SENT (you said no)"
+    out("   Sending. If a captcha shows up in the window, solve it there.")
+    if not send(page, getonbrd):
+        return "SEND NOT CONFIRMED (preview still on screen after 3 min; check the window)"
+    db.mark_submitted(conn, app_id)
+    return "SENT"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default="data/jobbot.db")
@@ -149,7 +197,7 @@ def main():
     n = requeue_newly_supported(conn)
     if n:
         print(f"{n} posting(s) back in the queue: their ATS now has a filler.")
-    names = tuple(FILLERS)
+    names = tuple(FILLERS) + tuple(MULTISTEP)
     sql = (f"SELECT * FROM jobs WHERE status='queued' AND apply_url IS NOT NULL AND ats IN ({','.join('?' * len(names))})")
     params = list(names)
     if args.job:
@@ -163,11 +211,12 @@ def main():
         session = start(p)
         try:
             for job in jobs:
-                if job["ats"] not in FILLERS:
+                if job["ats"] not in FILLERS and job["ats"] not in MULTISTEP:
                     print(f"No filler for {job['ats'] or ats.host(job['apply_url'])}: {job['title']}")
                     continue
                 try:
-                    label = run_one(conn, session, job, facts_data, texts, client, llm.model_name(), args.human_wait,
+                    runner = run_one_getonbrd if job["ats"] in MULTISTEP else run_one
+                    label = runner(conn, session, job, facts_data, texts, client, llm.model_name(), args.human_wait,
                                     submit=args.send)
                 except Exception as e:
                     if resolve.is_closed_error(e):
