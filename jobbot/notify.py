@@ -48,7 +48,7 @@ def _chat_id() -> str:
     return c
 
 
-def _call(method: str, **params) -> dict:
+def _call(method: str, **params):
     url = API.format(token=_token(), method=method)
     data = urllib.parse.urlencode(params).encode()
     req = urllib.request.Request(url, data=data)
@@ -62,15 +62,35 @@ def _call(method: str, **params) -> dict:
     return body["result"]
 
 
-def send_message(text: str, chat_id: str | None = None, disable_web_page_preview: bool = True) -> dict:
+def send_message(text: str, chat_id: str | None = None, disable_web_page_preview: bool = True,
+                  reply_markup: dict | None = None) -> dict:
     """One Telegram message, HTML-formatted, silently truncated to Telegram's own limit."""
-    return _call(
-        "sendMessage",
+    params = dict(
         chat_id=chat_id or _chat_id(),
         text=text[:MAX_LEN],
         parse_mode="HTML",
         disable_web_page_preview=disable_web_page_preview,
     )
+    if reply_markup is not None:
+        params["reply_markup"] = json.dumps(reply_markup)
+    return _call("sendMessage", **params)
+
+
+def edit_message(chat_id: str, message_id: str, text: str, reply_markup: dict | None = None) -> dict:
+    params = dict(chat_id=chat_id, message_id=message_id, text=text[:MAX_LEN], parse_mode="HTML")
+    params["reply_markup"] = json.dumps(reply_markup or {"inline_keyboard": []})
+    return _call("editMessageText", **params)
+
+
+def answer_callback(callback_query_id: str, text: str = "") -> dict:
+    return _call("answerCallbackQuery", callback_query_id=callback_query_id, text=text[:200])
+
+
+def get_updates(offset: int | None = None, timeout: int = 0) -> list[dict]:
+    params = {"timeout": timeout, "allowed_updates": json.dumps(["callback_query"])}
+    if offset is not None:
+        params["offset"] = offset
+    return _call("getUpdates", **params)
 
 
 def _escape(s) -> str:
@@ -80,6 +100,23 @@ def _escape(s) -> str:
 def job_line(job, score: int, resume_key: str, reason: str) -> str:
     title, company = _escape(job["title"]), _escape(job["company"] or "unknown")
     return f"<b>{title}</b>\n{company} · fit {score} ({resume_key})\n{_escape(reason)[:180]}\n{job['url']}"
+
+
+def approval_text(job, score: int, resume_key: str, answers: list[tuple[str, str]]) -> str:
+    """The full drafted application, so Brian approves the real text, not just a description."""
+    title, company = _escape(job["title"]), _escape(job["company"] or "unknown")
+    lines = [f"<b>{title}</b> — {company}", f"fit {score} ({resume_key})", job.get("apply_url") or job["url"], ""]
+    for label, value in answers:
+        lines.append(f"<b>{_escape(label)}</b>\n{_escape(value)[:500]}")
+    lines.append("\nRevisa el texto. Si algo está mal, Rechazar y lo corrijo; nada se envía sin tu Aceptar.")
+    return "\n\n".join(lines)
+
+
+def approval_keyboard(application_id: int) -> dict:
+    return {"inline_keyboard": [[
+        {"text": "✅ Aceptar y enviar", "callback_data": f"app:approve:{application_id}"},
+        {"text": "❌ Rechazar", "callback_data": f"app:reject:{application_id}"},
+    ]]}
 
 
 def digest(conn, limit: int = 10, out=print) -> int:

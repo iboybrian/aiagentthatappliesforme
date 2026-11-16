@@ -1,0 +1,127 @@
+"""Read Telegram Aceptar/Rechazar taps and finish approved applications for real.
+
+    python -m jobbot.decide                 # one pass: poll Telegram, then send what was approved
+
+Meant to run on a schedule (Task Scheduler, every hour or so) so a tap made
+from Brian's phone gets acted on next time this runs, whether or not his PC
+was on when he tapped. Nothing is ever sent without a prior 'drafted'
+application and an explicit approve tap recorded in the database first;
+this module never decides anything on its own.
+"""
+
+import argparse
+import json
+
+from playwright.sync_api import sync_playwright
+
+from jobbot import answers as answers_mod
+from jobbot import db, notify, resolve
+from jobbot.apply import send
+from jobbot.browser import start
+from jobbot.env import load_env
+from jobbot.fillers import FILLERS, MULTISTEP
+
+OFFSET_KEY = "telegram_update_offset"
+
+
+def poll_decisions(conn, out=print) -> int:
+    """Read new callback taps once. Returns how many were recorded (approve or reject)."""
+    offset = db.kv_get(conn, OFFSET_KEY)
+    updates = notify.get_updates(offset=int(offset) + 1 if offset else None, timeout=0)
+    n = 0
+    for upd in updates:
+        db.kv_set(conn, OFFSET_KEY, upd["update_id"])
+        cq = upd.get("callback_query")
+        if not cq or "data" not in cq:
+            continue
+        parts = cq["data"].split(":")
+        if len(parts) != 3 or parts[0] != "app":
+            continue
+        _, action, app_id = parts
+        decision = {"approve": "approved", "reject": "rejected"}.get(action)
+        if not decision:
+            continue
+        db.set_decision(conn, int(app_id), decision)
+        notify.answer_callback(cq["id"], "Aceptado, lo envío." if decision == "approved" else "Rechazado.")
+        msg = cq.get("message") or {}
+        label = "✅ Aceptado — enviando..." if decision == "approved" else "❌ Rechazado, no se envía."
+        try:
+            notify.edit_message(str(msg["chat"]["id"]), str(msg["message_id"]), msg.get("text", "") + f"\n\n{label}")
+        except Exception:
+            pass
+        out(f"  application #{app_id}: {decision}")
+        n += 1
+    return n
+
+
+def _rebuild_answers(plan_json: str) -> dict:
+    data = json.loads(plan_json)["plan"]
+    return {k: answers_mod.Answer(v["value"], v["source"], v.get("ref")) for k, v in data.items()}
+
+
+def send_getonbrd(conn, session, app_row, out) -> str:
+    from jobbot.fillers import getonbrd
+    page = resolve.open_page(session, app_row["draft_url"], wait=4, human_wait=60, out=out)
+    if page is None:
+        return "PAUSED (human check not solved)"
+    if not send(page, getonbrd):
+        return "SEND NOT CONFIRMED (preview still on screen; check the window)"
+    db.mark_submitted(conn, app_row["id"])
+    return "SENT"
+
+
+def send_single(conn, session, app_row, out) -> str:
+    filler = FILLERS[app_row["ats"]]
+    page = resolve.open_page(session, app_row["draft_url"], wait=4, human_wait=60, out=out)
+    if page is None:
+        return "PAUSED (human check not solved)"
+    fields = filler.read_fields(page)
+    stored = _rebuild_answers(app_row["error"] or "{}")
+    failed = filler.fill(page, fields, stored)
+    if failed:
+        return f"COULD NOT RETYPE {len(failed)} field(s); check the window"
+    if not send(page, filler):
+        return "SEND NOT CONFIRMED (form still on screen; check the window)"
+    db.mark_submitted(conn, app_row["id"])
+    return "SENT"
+
+
+def send_approved(conn, out=print) -> int:
+    rows = conn.execute("SELECT a.*, j.title, j.company, j.ats FROM applications a JOIN jobs j ON j.id = a.job_id "
+                        "WHERE a.status='approved'").fetchall()
+    if not rows:
+        return 0
+    with sync_playwright() as p:
+        session = start(p)
+        try:
+            for row in rows:
+                try:
+                    fn = send_getonbrd if row["ats"] in MULTISTEP else send_single
+                    label = fn(conn, session, row, out)
+                except Exception as e:
+                    label = f"ERROR ({str(e)[:150]})"
+                out(f"==> {row['title'][:50]} - {row['company']}: {label}")
+                try:
+                    notify.send_message(f"{'Enviada' if label == 'SENT' else 'Pendiente'}: {row['title'][:60]} - "
+                                        f"{row['company']}\n{label}")
+                except Exception:
+                    pass
+        finally:
+            session.close()
+    return len(rows)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--db", default="data/jobbot.db")
+    args = ap.parse_args()
+    load_env()
+    conn = db.connect(args.db)
+    n = poll_decisions(conn)
+    print(f"decisions read: {n}")
+    sent = send_approved(conn)
+    print(f"applications processed: {sent}")
+
+
+if __name__ == "__main__":
+    main()

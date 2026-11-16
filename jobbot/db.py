@@ -49,11 +49,16 @@ CREATE TABLE IF NOT EXISTS applications (
     resume_used TEXT NOT NULL,
     fit_score INTEGER NOT NULL,
     mode TEXT NOT NULL,              -- dry_run | live
-    status TEXT NOT NULL,            -- filled | submitted | paused | failed
+    -- filled | drafted | approved | rejected | submitted | paused | failed
+    status TEXT NOT NULL,
     started_at TEXT NOT NULL,
     submitted_at TEXT,
     screenshot_path TEXT,
-    error TEXT
+    error TEXT,
+    draft_url TEXT,                  -- where to find/finish this draft: GetOnBrd's saved preview,
+                                      -- or the plain ATS form URL for a single-page filler
+    telegram_message_id TEXT,        -- the approval message, so a second notify run never resends it
+    telegram_chat_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS application_answers (
@@ -79,6 +84,13 @@ CREATE TABLE IF NOT EXISTS pending_questions (
     answered_at TEXT,
     answer TEXT
 );
+
+-- Small durable key/value store. Today: the Telegram getUpdates offset, so
+-- jobbot.decide never re-processes a tap it already handled.
+CREATE TABLE IF NOT EXISTS kv (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
 """
 
 
@@ -99,6 +111,11 @@ def connect(path: str | Path) -> sqlite3.Connection:
     if "notified_at" not in cols:  # databases made before Telegram notify existed
         conn.execute("ALTER TABLE jobs ADD COLUMN notified_at TEXT")
         conn.commit()
+    app_cols = {r[1] for r in conn.execute("PRAGMA table_info(applications)")}
+    for col in ("draft_url", "telegram_message_id", "telegram_chat_id"):
+        if col not in app_cols:  # databases made before the draft-and-approve flow existed
+            conn.execute(f"ALTER TABLE applications ADD COLUMN {col} TEXT")
+            conn.commit()
     return conn
 
 
@@ -132,16 +149,51 @@ def record_scores(conn, job_id: int, scores: dict[str, tuple[int, str]]) -> None
     conn.commit()
 
 
-def start_application(conn, job_id: int, resume_used: str, fit_score: int, mode: str) -> int:
+def start_application(conn, job_id: int, resume_used: str, fit_score: int, mode: str, status: str = "filled") -> int:
     if mode not in ("dry_run", "live"):
         raise ValueError(mode)
     cur = conn.execute(
         "INSERT INTO applications (job_id, resume_used, fit_score, mode, status, started_at) "
-        "VALUES (?,?,?,?, 'filled', ?)",
-        (job_id, resume_used, fit_score, mode, now()),
+        "VALUES (?,?,?,?,?,?)",
+        (job_id, resume_used, fit_score, mode, status, now()),
     )
     conn.commit()
     return cur.lastrowid
+
+
+def set_draft(conn, application_id: int, draft_url: str) -> None:
+    conn.execute("UPDATE applications SET draft_url=? WHERE id=?", (draft_url, application_id))
+    conn.commit()
+
+
+def set_telegram_message(conn, application_id: int, message_id: str, chat_id: str) -> None:
+    conn.execute("UPDATE applications SET telegram_message_id=?, telegram_chat_id=? WHERE id=?",
+                 (str(message_id), str(chat_id), application_id))
+    conn.commit()
+
+
+def set_decision(conn, application_id: int, decision: str) -> None:
+    """decision is 'approved' or 'rejected', from a Telegram button tap."""
+    if decision not in ("approved", "rejected"):
+        raise ValueError(decision)
+    conn.execute("UPDATE applications SET status=? WHERE id=? AND status='drafted'", (decision, application_id))
+    conn.commit()
+
+
+def application_by_telegram_message(conn, message_id: str):
+    return conn.execute("SELECT a.*, j.title, j.company, j.ats FROM applications a JOIN jobs j ON j.id = a.job_id "
+                        "WHERE a.telegram_message_id=?", (str(message_id),)).fetchone()
+
+
+def kv_get(conn, key: str, default: str | None = None) -> str | None:
+    row = conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def kv_set(conn, key: str, value: str) -> None:
+    conn.execute("INSERT INTO kv (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                 (key, str(value)))
+    conn.commit()
 
 
 def log_answer(conn, application_id: int, label: str, answer, source: str, fact_ref: str | None = None) -> None:
