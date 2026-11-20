@@ -73,25 +73,34 @@ def _question_rows(page) -> list[tuple[str, Field]]:
 
 def run_through_preview(page, job: dict, facts: dict, resume_key: str, resume_file: str | None,
                          resume_text: str, posting: str, client, model, today: str,
-                         out=print) -> tuple[str | None, list[tuple[str, str, str, str | None]]]:
+                         out=print) -> tuple[str | None, list[tuple[str, str, str, str | None]], list[tuple[str, str]]]:
     """Drive screens 1-3 and stop on the preview (screen 4).
 
-    Returns (problem, logged) where `problem` is None on success (page is now on the
+    Returns (problem, logged, asks). `problem` is None on success (page is now on the
     preview) or a one-line reason nothing more happened; `logged` is a list of
-    (field_label, value, source, ref) tuples ready for db.log_answer.
+    (field_label, value, source, ref) tuples ready for db.log_answer; `asks` is
+    (field_label, reason) for every field that still needs a human answer.
     """
     logged: list[tuple[str, str, str, str | None]] = []
+    asks: list[tuple[str, str]] = []
+
+    if "job_application_preview=true" in page.url:
+        # GetOnBrd redirects straight here, skipping the wizard, when this candidate
+        # already has an application on file for this posting.
+        if page.get_by_text("Enviar postulación ahora", exact=False).count():
+            return None, logged, asks  # reached preview, nothing sent yet - normal success
+        return "already_applied: GetOnBrd already shows a sent application for this posting", logged, asks
 
     if "step=basic" not in page.url and "step=questions" not in page.url:
         try:
             _click_next(page)  # screen 1 (experience) is prefilled; nothing to type
         except Exception as e:
-            return f"stuck on the experience screen: {str(e)[:100]}", logged
+            return f"stuck on the experience screen: {str(e)[:100]}", logged, asks
 
     if "step=basic" in page.url:
         chosen = _select_resume(page, resume_key)
         if not chosen:
-            return f"no resume option on GetOnBrd matches '{RESUMES.get(resume_key, resume_key)}'", logged
+            return f"no resume option on GetOnBrd matches '{RESUMES.get(resume_key, resume_key)}'", logged, asks
         logged.append(("Resume (GetOnBrd profile)", chosen, "rule", "resumes"))
 
         fields = [Field("job_application_expected_salary", "Expected monthly salary", "number", True),
@@ -100,9 +109,13 @@ def run_through_preview(page, job: dict, facts: dict, resume_key: str, resume_fi
         plan = answers_mod.plan(fields, facts, job, resume_file=resume_file, resume_text=resume_text,
                                  posting=posting, client=client, model=model, today=today)
         if plan.knockout:
-            return f"knockout: {plan.knockout[:90]}", logged
+            return f"knockout: {plan.knockout[:90]}", logged, asks
         if plan.asks:
-            return f"{len(plan.asks)} question(s) for you on the basic-info screen", logged
+            for f in fields:
+                a = plan.answers.get(f.key)
+                if a and a.ask:
+                    asks.append((f.label, a.ask))
+            return f"{len(plan.asks)} question(s) for you on the basic-info screen", logged, asks
         try:
             for f in fields:
                 a = plan.answers[f.key]
@@ -110,7 +123,7 @@ def run_through_preview(page, job: dict, facts: dict, resume_key: str, resume_fi
                 logged.append((f.label, str(a.value), a.source, a.ref))
             _click_next(page)
         except Exception as e:
-            return f"stuck on the basic-info screen: {str(e)[:100]}", logged
+            return f"stuck on the basic-info screen: {str(e)[:100]}", logged, asks
 
     if "step=questions" in page.url:
         rows = _question_rows(page)
@@ -119,21 +132,25 @@ def run_through_preview(page, job: dict, facts: dict, resume_key: str, resume_fi
             plan = answers_mod.plan(qfields, facts, job, resume_file=resume_file, resume_text=resume_text,
                                      posting=posting, client=client, model=model, today=today)
             if plan.asks:
-                return f"{len(plan.asks)} question(s) for you on this posting's own questions", logged
+                for f in qfields:
+                    a = plan.answers.get(f.key)
+                    if a and a.ask:
+                        asks.append((f.label, a.ask))
+                return f"{len(plan.asks)} question(s) for you on this posting's own questions", logged, asks
             try:
                 for sel, f in rows:
                     a = plan.answers[f.key]
                     page.fill(sel, str(a.value))
                     logged.append((f.label, str(a.value), a.source, a.ref))
             except Exception as e:
-                return f"stuck filling a posting question: {str(e)[:100]}", logged
+                return f"stuck filling a posting question: {str(e)[:100]}", logged, asks
         try:
             _click_next(page)
         except Exception as e:
-            return f"stuck leaving the questions screen: {str(e)[:100]}", logged
+            return f"stuck leaving the questions screen: {str(e)[:100]}", logged, asks
 
     page.wait_for_timeout(1000)
-    return None, logged
+    return None, logged, asks
 
 
 def submit_button(page):

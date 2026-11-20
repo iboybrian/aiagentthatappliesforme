@@ -91,6 +91,14 @@ CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+
+-- An answer Brian typed in reply to a Telegram question, keyed by the exact
+-- field label that was asked. jobbot.answers checks this before the LLM.
+CREATE TABLE IF NOT EXISTS learned_answers (
+    question TEXT PRIMARY KEY,
+    answer TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -225,3 +233,31 @@ def ask_user(conn, job_id: int, kind: str, prompt: str, field_label: str | None 
     conn.execute("UPDATE jobs SET status='paused' WHERE id=?", (job_id,))
     conn.commit()
     return cur.lastrowid
+
+
+def set_pending_telegram_message(conn, pending_id: int, message_id: str) -> None:
+    conn.execute("UPDATE pending_questions SET telegram_message_id=? WHERE id=?", (str(message_id), pending_id))
+    conn.commit()
+
+
+def pending_by_telegram_message(conn, message_id: str):
+    return conn.execute("SELECT * FROM pending_questions WHERE telegram_message_id=? AND answered_at IS NULL",
+                        (str(message_id),)).fetchone()
+
+
+def answer_pending(conn, pending_id: int, answer: str) -> None:
+    conn.execute("UPDATE pending_questions SET answer=?, answered_at=? WHERE id=?", (answer, now(), pending_id))
+    conn.commit()
+
+
+def save_learned(conn, question: str, answer: str) -> None:
+    conn.execute(
+        "INSERT INTO learned_answers (question, answer, created_at) VALUES (?,?,?) "
+        "ON CONFLICT(question) DO UPDATE SET answer=excluded.answer, created_at=excluded.created_at",
+        (question.strip(), answer, now()),
+    )
+    conn.commit()
+
+
+def all_learned(conn) -> dict:
+    return {r["question"]: r["answer"] for r in conn.execute("SELECT question, answer FROM learned_answers")}

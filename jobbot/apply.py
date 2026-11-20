@@ -143,11 +143,14 @@ def run_one_getonbrd(conn, session, job, facts_data, resume_texts, client, model
     problem, logged = getonbrd.run_through_preview(
         page, dict(job), facts_data, key, pdf, resume_texts.get(key, ""),
         scoring.posting_text(job), client, model, date.today().isoformat(), out=out,
-    )
+    )[:2]
     if problem:
         if problem.startswith("knockout:"):
             db.skip_job(conn, job["id"], problem[len("knockout: "):])
             return f"SKIPPED ({problem[10:100]})"
+        if problem.startswith("already_applied:"):
+            db.skip_job(conn, job["id"], problem[len("already_applied: "):])
+            return f"ALREADY APPLIED ({problem[17:100]})"
         return f"NOT SENT ({problem[:100]})" if submit else f"DRY RUN stopped ({problem[:100]})"
     app_id = db.start_application(conn, job["id"], key, score, "send" if submit else "dry_run")
     for label, value, source, ref in logged:

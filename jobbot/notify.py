@@ -87,7 +87,7 @@ def answer_callback(callback_query_id: str, text: str = "") -> dict:
 
 
 def get_updates(offset: int | None = None, timeout: int = 0) -> list[dict]:
-    params = {"timeout": timeout, "allowed_updates": json.dumps(["callback_query"])}
+    params = {"timeout": timeout, "allowed_updates": json.dumps(["callback_query", "message"])}
     if offset is not None:
         params["offset"] = offset
     return _call("getUpdates", **params)

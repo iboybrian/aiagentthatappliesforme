@@ -41,6 +41,23 @@ def _already_drafted(conn, job_id: int) -> bool:
     return conn.execute("SELECT 1 FROM applications WHERE job_id=?", (job_id,)).fetchone() is not None
 
 
+def _with_learned(conn, facts_data: dict) -> dict:
+    """facts_data plus every answer Brian has ever typed back on Telegram, keyed by field label."""
+    return dict(facts_data, learned=db.all_learned(conn))
+
+
+def _ask_pending(conn, job, asks: list[tuple[str, str | None]], out) -> None:
+    """One pending_questions row + one Telegram message per still-missing field. Reply to it to teach the bot."""
+    for label, reason in asks:
+        pending_id = db.ask_user(conn, job["id"], "missing_fact", f"{reason} ({label})" if reason else label,
+                                 field_label=label)
+        text = (f"<b>Necesito tu respuesta</b>\n{job['title']} - {job.get('company') or ''}\n\n"
+                f"<b>{label}</b>\n{reason or ''}\n\nResponde este mensaje con tu respuesta y la uso de ahora en adelante.")
+        result = notify.send_message(text)
+        db.set_pending_telegram_message(conn, pending_id, result["message_id"])
+        out(f"  asked on Telegram: {label[:60]}")
+
+
 def _ask_approval(conn, job, app_id: int, key: str, score: int, answer_pairs: list[tuple[str, str]], out) -> None:
     text = notify.approval_text(dict(job), score, key, answer_pairs)
     result = notify.send_message(text, reply_markup=notify.approval_keyboard(app_id))
@@ -63,7 +80,7 @@ def draft_getonbrd(conn, session, job, facts_data, resume_texts, client, model, 
         pdf = str(resumes.pdf_path(key))
     except FileNotFoundError:
         pdf = None
-    problem, logged = getonbrd.run_through_preview(
+    problem, logged, asks = getonbrd.run_through_preview(
         page, dict(job), facts_data, key, pdf, resume_texts.get(key, ""),
         scoring.posting_text(job), client, model, date.today().isoformat(), out=out,
     )
@@ -71,6 +88,9 @@ def draft_getonbrd(conn, session, job, facts_data, resume_texts, client, model, 
         if problem.startswith("knockout:"):
             db.skip_job(conn, job["id"], problem[len("knockout: "):])
             return f"SKIPPED ({problem[10:100]})"
+        if asks:
+            _ask_pending(conn, dict(job), asks, out)
+            return f"ASKED ON TELEGRAM ({len(asks)} question(s)); run jobbot.draft again once answered"
         return f"LEFT FOR MANUAL REVIEW ({problem[:100]})"
     app_id = db.start_application(conn, job["id"], key, score, "live", status="drafted")
     for label, value, source, ref in logged:
@@ -107,7 +127,9 @@ def draft_single(conn, session, job, facts_data, resume_texts, client, model, ou
         db.skip_job(conn, job["id"], plan.knockout)
         return f"SKIPPED ({plan.knockout[:90]})"
     if plan.asks:
-        return f"LEFT FOR MANUAL REVIEW ({len(plan.asks)} question(s) for you)"
+        asks = [(f.label, plan.answers[f.key].ask) for f in fields if f.key in plan.asks]
+        _ask_pending(conn, dict(job), asks, out)
+        return f"ASKED ON TELEGRAM ({len(asks)} question(s)); run jobbot.draft again once answered"
     app_id = db.start_application(conn, job["id"], key, score, "live", status="drafted")
     serializable = {}
     pairs = []
@@ -136,7 +158,7 @@ def main() -> None:
     conn = db.connect(args.db)
     if not Path(facts.DEFAULT_PATH).exists():
         raise SystemExit(f"{facts.DEFAULT_PATH} not found.")
-    facts_data = facts.load()
+    facts_data = _with_learned(conn, facts.load())
     try:
         client = llm.make_client()
     except llm.LLMError as e:

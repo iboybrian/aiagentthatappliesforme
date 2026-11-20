@@ -260,6 +260,9 @@ def has_gap(gaps: list, description: str) -> bool:
 def rule_answer(f: Field, facts: dict, job: dict, resume_file: str | None) -> Answer | None:
     """Answer from a fixed rule, or None if the field needs the LLM."""
     label = f.label.strip()
+    learned = (facts.get("learned") or {}).get(label)
+    if known(learned):
+        return Answer(as_kind(f, learned) if f.options else learned, "facts", "learned")
     if f.kind == "file":
         if COVER_FILE.search(label):
             return Answer(None, "left_blank") if not f.required else Answer(None, "telegram", ask="cover letter file required")

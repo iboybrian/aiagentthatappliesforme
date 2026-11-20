@@ -25,33 +25,59 @@ OFFSET_KEY = "telegram_update_offset"
 
 
 def poll_decisions(conn, out=print) -> int:
-    """Read new callback taps once. Returns how many were recorded (approve or reject)."""
+    """Read new Telegram updates once: Aceptar/Rechazar taps, and plain-text replies to a
+    pending question. Returns how many were recorded."""
     offset = db.kv_get(conn, OFFSET_KEY)
     updates = notify.get_updates(offset=int(offset) + 1 if offset else None, timeout=0)
     n = 0
     for upd in updates:
         db.kv_set(conn, OFFSET_KEY, upd["update_id"])
         cq = upd.get("callback_query")
-        if not cq or "data" not in cq:
+        if cq and "data" in cq:
+            n += _handle_tap(conn, cq, out)
             continue
-        parts = cq["data"].split(":")
-        if len(parts) != 3 or parts[0] != "app":
-            continue
-        _, action, app_id = parts
-        decision = {"approve": "approved", "reject": "rejected"}.get(action)
-        if not decision:
-            continue
-        db.set_decision(conn, int(app_id), decision)
-        notify.answer_callback(cq["id"], "Aceptado, lo envío." if decision == "approved" else "Rechazado.")
-        msg = cq.get("message") or {}
-        label = "✅ Aceptado — enviando..." if decision == "approved" else "❌ Rechazado, no se envía."
-        try:
-            notify.edit_message(str(msg["chat"]["id"]), str(msg["message_id"]), msg.get("text", "") + f"\n\n{label}")
-        except Exception:
-            pass
-        out(f"  application #{app_id}: {decision}")
-        n += 1
+        msg = upd.get("message")
+        if msg and msg.get("reply_to_message") and "text" in msg:
+            n += _handle_reply(conn, msg, out)
     return n
+
+
+def _handle_tap(conn, cq: dict, out) -> int:
+    parts = cq["data"].split(":")
+    if len(parts) != 3 or parts[0] != "app":
+        return 0
+    _, action, app_id = parts
+    decision = {"approve": "approved", "reject": "rejected"}.get(action)
+    if not decision:
+        return 0
+    db.set_decision(conn, int(app_id), decision)
+    notify.answer_callback(cq["id"], "Aceptado, lo envío." if decision == "approved" else "Rechazado.")
+    msg = cq.get("message") or {}
+    label = "✅ Aceptado — enviando..." if decision == "approved" else "❌ Rechazado, no se envía."
+    try:
+        notify.edit_message(str(msg["chat"]["id"]), str(msg["message_id"]), msg.get("text", "") + f"\n\n{label}")
+    except Exception:
+        pass
+    out(f"  application #{app_id}: {decision}")
+    return 1
+
+
+def _handle_reply(conn, msg: dict, out) -> int:
+    """A plain-text reply to one of jobbot.draft's pending-question messages."""
+    reply_id = str(msg["reply_to_message"]["message_id"])
+    row = db.pending_by_telegram_message(conn, reply_id)
+    if not row:
+        return 0
+    answer = msg["text"].strip()
+    db.answer_pending(conn, row["id"], answer)
+    if row["field_label"]:
+        db.save_learned(conn, row["field_label"], answer)
+    try:
+        notify.send_message("Gracias, la uso de ahora en adelante. Corre jobbot.draft de nuevo para esa vacante.")
+    except Exception:
+        pass
+    out(f"  learned answer for: {(row['field_label'] or row['prompt'])[:60]}")
+    return 1
 
 
 def _rebuild_answers(plan_json: str) -> dict:
