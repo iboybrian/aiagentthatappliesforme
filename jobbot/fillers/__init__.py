@@ -5,7 +5,7 @@ and submit(page). Nothing here decides what to answer; that is jobbot.answers.
 exposes run_through_preview()/submit_button() instead and apply.py calls it
 separately (see MULTISTEP)."""
 
-from jobbot.fillers import getonbrd, recruitee
+from jobbot.fillers import ashby, getonbrd, greenhouse, lever, recruitee
 
-FILLERS = {"recruitee": recruitee}
+FILLERS = {"recruitee": recruitee, "greenhouse": greenhouse, "lever": lever, "ashby": ashby}
 MULTISTEP = {"getonbrd": getonbrd}
