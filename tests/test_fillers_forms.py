@@ -15,11 +15,11 @@ from tests.test_answers import FACTS, JOB
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-GREENHOUSE = """<html><body><form>
+GREENHOUSE = """<html><body><div hidden><div role="option">Afghanistan +93</div></div><form>
 <div><label for="first_name">First Name<span>*</span></label><input id="first_name" name="first_name" required></div>
 <div><label for="last_name">Last Name<span>*</span></label><input id="last_name" name="last_name" required></div>
 <div><label for="email">Email<span>*</span></label><input id="email" type="email" required></div>
-<div><label for="country">Country<span>*</span></label><input id="country" role="combobox" required></div>
+<div><label for="country">Country<span>*</span></label><input id="country" role="combobox" required><input required></div>
 <div><label for="candidate-location">Location (City)<span>*</span></label><input id="candidate-location" role="combobox" required></div>
 <div><label id="rl">Resume/CV<span>*</span></label><button type="button">Dropbox</button><button type="button">Google Drive</button>
   <button type="button">Enter manually</button><input type="file" id="resume" aria-labelledby="rl" required></div>

@@ -37,8 +37,10 @@ READ_JS = r"""
   const tag = e => { e.setAttribute('data-jb', String(++n)); return `[data-jb="${n}"]`; };
   const star = s => /[*✱]\s*$/.test((s || '').trim());
 
+  const nameless = e => e.tagName === 'INPUT' && e.type === 'text' && !e.id && !e.name && !e.labels.length
+    && !e.getAttribute('aria-label') && !e.getAttribute('aria-labelledby') && !e.placeholder;   // Greenhouse's bare required shadow input
   const els = [...root.querySelectorAll('input, textarea, select')].filter(e =>
-    !['hidden', 'submit', 'button', 'image', 'reset', 'search'].includes(e.type) && !/captcha/i.test(e.name + e.id + e.className));
+    !['hidden', 'submit', 'button', 'image', 'reset', 'search'].includes(e.type) && !/captcha/i.test(e.name + e.id + e.className) && !nameless(e));
   const groups = new Map(), holders = new Map();
   els.forEach((e, i) => {
     let g = e.id || e.name || 'x' + i;
@@ -95,6 +97,7 @@ READ_JS = r"""
 }
 """
 
+OPTION = '[role="option"]:visible'   # the page also holds hidden option lists (Greenhouse's phone country picker)
 PARSE_WAIT_MS = 2500   # ponytail: fixed wait for resume autofill, poll the DOM if Lever turns out slower
 
 TICK_JS = """e => { if ((e.type === 'radio' || e.type === 'checkbox') && e.checked) return;
@@ -106,8 +109,8 @@ def _combo(page, sel: str):
     opts = []
     try:
         page.locator(sel).click(timeout=2000)
-        page.locator('[role="option"]').first.wait_for(timeout=1500)
-        opts = [" ".join(t.split()) for t in page.locator('[role="option"]').all_inner_texts()]
+        page.locator(OPTION).first.wait_for(timeout=1500)
+        opts = [" ".join(t.split()) for t in page.locator(OPTION).all_inner_texts()]
     except Exception:
         pass
     finally:
@@ -160,12 +163,11 @@ def _put(page, f: Field, v):
         page.locator(sel).click()
         page.get_by_role("option", name=v, exact=True).first.click()
     else:
-        page.locator(sel).fill(str(v))
-        if f.meta.get("combo"):
-            try:
-                page.locator('[role="option"]').first.click(timeout=1500)
-            except Exception:
-                pass
+        if f.meta.get("combo"):   # autocomplete: only real keystrokes start the search, and the text counts once a suggestion is picked
+            page.locator(sel).press_sequentially(str(v), delay=50)
+            page.locator(OPTION).first.click(timeout=8000)
+        else:
+            page.locator(sel).fill(str(v))
 
 
 def fill(page, fields: list[Field], answers: dict) -> list[str]:
