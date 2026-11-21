@@ -40,13 +40,13 @@ def page():
             self.wfile.write(FORM.encode())
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    import os
-    exe = "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
-    if not os.path.exists(exe):
+    import glob
+    exe = next(iter(glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")), None)
+    if not exe:
         pytest.skip("sandbox chromium not available")
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
-        b = p.chromium.launch(executable_path=exe)
+        b = p.chromium.launch(executable_path=exe, args=["--no-sandbox"])
         pg = b.new_page()
         pg.goto(f"http://127.0.0.1:{srv.server_port}/")
         yield pg
@@ -102,18 +102,10 @@ def test_consent_current_salary_and_unknown_waiver():
     assert p.answers["cur"].ask and p.answers["exp"].value == "2500"
 
 
-def test_send_waits_for_form_to_go_away():
-    from playwright.sync_api import sync_playwright
+def test_send_waits_for_form_to_go_away(page):
     from jobbot.apply import send
-    with sync_playwright() as p:
-        try:
-            b = p.chromium.launch(channel="chrome")
-        except Exception:
-            pytest.skip("Chrome not installed")
-        pg = b.new_page()
-        pg.set_content('<form onsubmit="event.preventDefault(); setTimeout(() => this.remove(), 300)">'
-                       '<button type="submit">Send</button></form>')
-        assert send(pg, recruitee, timeout=5)
-        pg.set_content('<form onsubmit="event.preventDefault()"><button type="submit">Send</button></form>')
-        assert not send(pg, recruitee, timeout=1)
-        b.close()
+    page.set_content('<form onsubmit="event.preventDefault(); setTimeout(() => this.remove(), 300)">'
+                     '<button type="submit">Send</button></form>')
+    assert send(page, recruitee, timeout=5)
+    page.set_content('<form onsubmit="event.preventDefault()"><button type="submit">Send</button></form>')
+    assert not send(page, recruitee, timeout=1)

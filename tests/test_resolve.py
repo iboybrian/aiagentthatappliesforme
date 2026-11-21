@@ -83,6 +83,8 @@ PAGES = {
               b'<button>Generate cover letter with AI</button>'
               b'<button onclick="window.open(\'http://127.0.0.2:{port}/dest\')">I\xe2\x80\x99m ready to apply</button></div></body></html>',
     "/none": b"<html><body><p>No button here</p></body></html>",
+    "/slow": b"<html><body><script>setTimeout(function(){document.title='Job';document.body.innerHTML="
+             b"'<a href=\\'https://jobs.lever.co/acme/9/apply\\'>Apply Now</a>';},3000)</script></body></html>",
     "/wall": b'<html><body><button onclick="document.body.innerText=\'Sign up to apply\'">Apply</button></body></html>',
 }
 
@@ -105,9 +107,10 @@ def server():
 @pytest.fixture(params=["playwright", "chrome"])
 def session(request, tmp_path, monkeypatch):
     """Every browser test runs twice: Playwright-launched, and real Chrome attached over CDP."""
+    import glob
     import os
-    exe = "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
-    if not os.path.exists(exe):
+    exe = next(iter(glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")), None)
+    if not exe:
         pytest.skip("sandbox chromium not available")
     monkeypatch.setenv("JOBBOT_CHROME_PATH", exe)
     from playwright.sync_api import sync_playwright
@@ -145,6 +148,11 @@ def test_resolve_popup_tab_is_followed_and_closed(server, session):
 def test_resolve_same_host_destination_counts_as_a_wall(server, session):
     dest, note = resolve.resolve_url(session, server + "/samehost", wait=0.2, timeout=2, retry_after=1)
     assert dest is None and "stayed" in note
+
+
+def test_waits_for_a_blank_page_to_render_its_apply_button(server, session):
+    dest, note = resolve.resolve_url(session, server + "/slow", wait=0.2)
+    assert dest == "https://jobs.lever.co/acme/9/apply" and note == "direct link"
 
 
 def test_resolve_no_button_and_wall(server, session):

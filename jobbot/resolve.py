@@ -131,6 +131,14 @@ def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, ret
         return None, "captcha"
     ctx = session.ctx
     btn = find_apply(page)
+    # A tab opened after the first one can still be blank, or about to show a human check, when it is attached.
+    for _ in range(10):
+        if btn is not None:
+            break
+        if is_challenge(page) and not wait_for_human(page, human_wait, out):
+            return None, "captcha"
+        page.wait_for_timeout(1500)
+        btn = find_apply(page)
     if btn is None:
         return None, f"no Apply button found (page title: {page.title()[:50]!r}, url: {page.url[:80]})"
     href = btn.get_attribute("href")
