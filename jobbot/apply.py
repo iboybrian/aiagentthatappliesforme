@@ -97,7 +97,7 @@ def run_one(conn, session, job, facts_data, resume_texts, client, model, human_w
     if plan.knockout:
         db.skip_job(conn, job["id"], plan.knockout)
         return f"SKIPPED ({plan.knockout[:90]})"
-    app_id = db.start_application(conn, job["id"], key, score, "send" if submit else "dry_run")
+    app_id = db.start_application(conn, job["id"], key, score, "live" if submit else "dry_run")
     failed = filler.fill(page, fields, plan.answers)
     for f in fields:
         a = plan.answers[f.key]
@@ -152,7 +152,7 @@ def run_one_getonbrd(conn, session, job, facts_data, resume_texts, client, model
             db.skip_job(conn, job["id"], problem[len("already_applied: "):])
             return f"ALREADY APPLIED ({problem[17:100]})"
         return f"NOT SENT ({problem[:100]})" if submit else f"DRY RUN stopped ({problem[:100]})"
-    app_id = db.start_application(conn, job["id"], key, score, "send" if submit else "dry_run")
+    app_id = db.start_application(conn, job["id"], key, score, "live" if submit else "dry_run")
     for label, value, source, ref in logged:
         db.log_answer(conn, app_id, label, value, source, ref)
     SHOTS.mkdir(parents=True, exist_ok=True)
