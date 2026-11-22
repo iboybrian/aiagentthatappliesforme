@@ -174,3 +174,12 @@ def test_system_prompt_has_today_and_no_hardcoded_years():
     prompt = scoring.system_prompt(RES, "Verified experience:\n- SQL: about 4 years", today=date(2026, 10, 9))
     assert "2026-10-09" in prompt and "about 1 year in AI" not in prompt and "[TODAY]" not in prompt
     assert prompt.rstrip().endswith("- SQL: about 4 years")
+
+
+def test_facts_summary_lists_any_confirmed_skill_and_skips_unconfirmed():
+    f = {"skills": {"sql": {"since": "2022-01", "confirmed": True},
+                    "zoho_crm": {"since": "2024-01", "confirmed": True},
+                    "wordpress": {"since": "2025-01", "confirmed": False}}}
+    text = scoring.facts_summary(f)
+    assert "SQL: about" in text and "zoho crm: about" in text
+    assert "wordpress" not in text

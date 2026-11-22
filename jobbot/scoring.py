@@ -80,10 +80,11 @@ SKILL_LABELS = {"demand_planning": "demand planning", "business_intelligence": "
 def facts_summary(f: dict) -> str:
     """Experience the candidate has confirmed in candidate_facts.yaml. Unconfirmed items are left out."""
     lines = []
-    for key, label in SKILL_LABELS.items():
+    skills = f.get("skills") or {}
+    for key in [*SKILL_LABELS, *(k for k in skills if k not in SKILL_LABELS)]:   # any confirmed skill, not just the built-in list
         y = facts.years(f, key)
         if y is not None:
-            lines.append(f"- {label}: about {y} years")
+            lines.append(f"- {SKILL_LABELS.get(key, key.replace('_', ' '))}: about {y} years")
     for key in ("automation", "ai", "agentic_workflows"):
         entry = (f.get("claimed_years") or {}).get(key) or {}
         if entry.get("confirmed") is True and isinstance(entry.get("years"), (int, float)):
