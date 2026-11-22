@@ -14,7 +14,16 @@ MAX_AGE_DAYS = 30
 TZ_OK = range(-9, -2)
 
 
-def get_json(url: str, retries: int = 3, pause: float = 0.8):
+def _backoff(e: urllib.error.HTTPError, attempt: int) -> float:
+    """Seconds to wait before retrying: what the server asked for (Retry-After), else 3, 6, 12, 24."""
+    try:
+        asked = float(e.headers.get("Retry-After") or 0)
+    except (ValueError, AttributeError):   # Retry-After can also be an HTTP date
+        asked = 0
+    return min(asked or 3 * 2 ** attempt, 60)
+
+
+def get_json(url: str, retries: int = 5, pause: float = 0.8):
     for attempt in range(retries):
         try:
             req = urllib.request.Request(url, headers=HEADERS)
@@ -24,7 +33,7 @@ def get_json(url: str, retries: int = 3, pause: float = 0.8):
             return data
         except urllib.error.HTTPError as e:
             if e.code in (429, 502, 503) and attempt < retries - 1:
-                time.sleep(2 ** (attempt + 1))
+                time.sleep(_backoff(e, attempt))
                 continue
             raise
         except (urllib.error.URLError, TimeoutError):

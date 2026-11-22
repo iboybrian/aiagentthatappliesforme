@@ -38,3 +38,26 @@ def test_a_failing_page_keeps_the_postings_already_fetched(tmp_path, monkeypatch
     assert summary["fake"][0]["new_candidates"] == 2
     assert conn.execute("SELECT count(*) FROM jobs").fetchone()[0] == 2
     assert any("stopped after 2 postings" in l for l in lines)
+
+
+def test_get_json_waits_as_asked_and_retries_on_429(monkeypatch):
+    import urllib.error
+
+    from jobbot.sources import common
+    calls, sleeps = [], []
+
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def read(self, *a): return b'{"ok": 1}'
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(1)
+        if len(calls) < 3:
+            raise urllib.error.HTTPError("u", 429, "Too Many Requests", {"Retry-After": "7"}, None)
+        return Resp()
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(common.time, "sleep", sleeps.append)
+    assert common.get_json("http://x") == {"ok": 1}
+    assert sleeps[:2] == [7.0, 7.0]                       # honors Retry-After instead of giving up after 3 tries

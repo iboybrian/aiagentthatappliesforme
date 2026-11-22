@@ -15,7 +15,7 @@ REGION_OK = {"worldwide", "anywhere", "global", "latin america", "latam", "ameri
 def fetch(query: str, pages: int = 2, limit: int = 20):
     for page in range(1, pages + 1):   # the API ignores `offset`: every offset returns the first page again
         url = f"https://himalayas.app/jobs/api/search?q={quote(query)}&limit={limit}&page={page}"
-        jobs = get_json(url).get("jobs", [])
+        jobs = get_json(url, pause=1.5).get("jobs", [])   # Himalayas rate-limits (HTTP 429) quickly
         yield from jobs
         if len(jobs) < limit:
             break
