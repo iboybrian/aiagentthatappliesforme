@@ -27,11 +27,12 @@ def run(conn, boards, queries, pages=2, out=print):
         reasons = collections.Counter()
         seen = set()
         for q in queries:
+            raws = []
             try:
-                raws = list(src.fetch(q, pages=pages))
-            except Exception as e:
-                out(f"  [{name}] '{q}' failed: {str(e)[:80]}")
-                continue
+                for raw in src.fetch(q, pages=pages):
+                    raws.append(raw)
+            except Exception as e:   # keep what earlier pages already returned
+                out(f"  [{name}] '{q}' stopped after {len(raws)} postings: {str(e)[:80]}")
             for raw in raws:
                 job = src.normalize(raw)
                 if job["external_id"] in seen:

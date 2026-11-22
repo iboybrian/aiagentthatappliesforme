@@ -13,8 +13,8 @@ REGION_OK = {"worldwide", "anywhere", "global", "latin america", "latam", "ameri
 
 
 def fetch(query: str, pages: int = 2, limit: int = 20):
-    for page in range(pages):
-        url = f"https://himalayas.app/jobs/api/search?q={quote(query)}&limit={limit}&offset={page * limit}"
+    for page in range(1, pages + 1):   # the API ignores `offset`: every offset returns the first page again
+        url = f"https://himalayas.app/jobs/api/search?q={quote(query)}&limit={limit}&page={page}"
         jobs = get_json(url).get("jobs", [])
         yield from jobs
         if len(jobs) < limit:
