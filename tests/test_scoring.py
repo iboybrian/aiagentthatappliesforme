@@ -45,18 +45,42 @@ def conn(tmp_path):
 
 
 def test_picks_highest_resume_and_queues(conn):
-    client = FakeClient(reply(scores(40, 82, 55)), reply(scores(30, 20, 10)), reply(scores(61, 59, 0)))
+    client = FakeClient(reply(scores(40, 82, 55)), reply(scores(30, 20, 10)), reply(scores(51, 49, 0)))
     t = score.run(conn, client, RES, out=lambda *_: None)
     assert (t["queued"], t["skipped"], t["errors"]) == (2, 1, 0)
     statuses = [r[0] for r in conn.execute("SELECT status FROM jobs ORDER BY id")]
     assert statuses == ["queued", "skipped", "queued"]
     assert conn.execute("SELECT count(*) FROM scores").fetchone()[0] == 9
-    assert "fit 30 (demand_planning) below 60" == conn.execute("SELECT skip_reason FROM jobs WHERE id=2").fetchone()[0]
+    assert "fit 30 (demand_planning) below 50" == conn.execute("SELECT skip_reason FROM jobs WHERE id=2").fetchone()[0]
 
 
-def test_threshold_is_inclusive_at_60(conn):
-    t = score.run(conn, FakeClient(reply(scores(60, 0, 0)), reply(scores(59, 0, 0)), reply(scores(0, 0, 0))), RES, out=lambda *_: None)
+def test_threshold_is_inclusive_at_50(conn):
+    t = score.run(conn, FakeClient(reply(scores(50, 0, 0)), reply(scores(49, 0, 0)), reply(scores(0, 0, 0))), RES, out=lambda *_: None)
     assert t["queued"] == 1
+
+
+def test_rescore_requeues_only_low_fit_skips(conn):
+    db.skip_job(conn, 1, "fit 40 (ai_automation) below 60")
+    db.skip_job(conn, 2, "location: United States only")
+    assert score.requeue_low_fit(conn) == 1
+    assert [r[0] for r in conn.execute("SELECT status FROM jobs ORDER BY id")] == ["new", "skipped", "new"]
+
+
+def test_rubric_treats_missing_tools_as_gaps_not_caps():
+    prompt = scoring.system_prompt(RES)
+    assert "Never cap a score because of a missing tool" in prompt and "dbt" in prompt
+    assert "only these, cap that resume at 40" in prompt
+
+
+def test_postings_that_aged_past_30_days_while_waiting_are_skipped(conn):
+    import time
+    now = time.time()
+    conn.execute("UPDATE jobs SET posted_at=? WHERE id=1", (str(int(now - 40 * 86400)),))
+    conn.execute("UPDATE jobs SET posted_at=?, status='queued' WHERE id=2", (str(int(now - 31 * 86400)),))
+    conn.execute("UPDATE jobs SET posted_at=? WHERE id=3", (str(int(now - 5 * 86400)),))
+    conn.commit()
+    assert score.expire_stale(conn, now=now) == 2
+    assert [r[0] for r in conn.execute("SELECT status FROM jobs ORDER BY id")] == ["skipped", "skipped", "new"]
 
 
 def test_unreadable_reply_is_retried_once(conn):
@@ -167,6 +191,17 @@ def test_facts_summary_uses_only_confirmed_years():
     assert "SQL" in text and "automation: 6 years" in text
     assert "Python" not in text and "ai:" not in text
     assert scoring.facts_summary({}) == ""
+
+
+def test_facts_summary_shows_the_newest_roles_the_resumes_lack():
+    f = {"employment": [
+        {"company": "Office Depot", "title": "Regional Category Buyer", "start": "2026-10", "end": "present",
+         "bullets": ["Negotiates with suppliers", "TODO"]},
+        {"company": "Office Depot", "title": "Analytics Specialist", "start": "2026-05", "end": "2026-10", "bullets": []},
+        {"company": "Danone", "title": "Demand Planning Coordinator", "start": "2022-01", "end": "2025-01"}]}
+    text = scoring.facts_summary(f)
+    assert "Regional Category Buyer at Office Depot (2026-10 to present)" in text and "Negotiates with suppliers" in text
+    assert "TODO" not in text and "Danone" not in text   # only the newest RECENT_ROLES entries
 
 
 def test_system_prompt_has_today_and_no_hardcoded_years():

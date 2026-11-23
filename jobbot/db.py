@@ -261,3 +261,20 @@ def save_learned(conn, question: str, answer: str) -> None:
 
 def all_learned(conn) -> dict:
     return {r["question"]: r["answer"] for r in conn.execute("SELECT question, answer FROM learned_answers")}
+
+
+def resume_answered_jobs(conn, field_label: str | None = None) -> list[int]:
+    """After a Telegram answer: close every other open question with the same label (the same question asked twice
+    is answered once), then put back in the queue each paused posting that has no open question left. Without this
+    a posting paused for a question stayed paused forever, even once answered (2026-11-23)."""
+    if field_label:
+        conn.execute("UPDATE pending_questions SET answered_at=?, answer=(SELECT answer FROM learned_answers WHERE "
+                     "question=?) WHERE answered_at IS NULL AND kind='missing_fact' AND trim(field_label)=?",
+                     (now(), field_label.strip(), field_label.strip()))
+    ids = [r[0] for r in conn.execute(
+        "SELECT id FROM jobs WHERE status='paused' AND NOT EXISTS "
+        "(SELECT 1 FROM pending_questions q WHERE q.job_id=jobs.id AND q.answered_at IS NULL)")]
+    for i in ids:
+        conn.execute("UPDATE jobs SET status='queued' WHERE id=?", (i,))
+    conn.commit()
+    return ids

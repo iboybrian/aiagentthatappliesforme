@@ -13,6 +13,7 @@ filler yet, or to LinkedIn/Indeed, are marked skipped with the reason.
 import argparse
 import re
 import time
+from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
@@ -23,8 +24,9 @@ from jobbot.browser import BrowserClosed, start
 # and also look for markup that only the challenge page has (language independent).
 CHALLENGE_TITLE = re.compile(r"^\s*(just a moment|un momento|um momento|un instant|einen moment|un attimo)", re.I)
 CHALLENGE_BODY = re.compile(
-    r"performing security verification|verify you are human|checking your browser|"
-    r"realizando verificaci[oó]n de seguridad|verifica que eres (un )?humano|verificando que eres (un )?humano|"
+    r"performing security verification|verify you are (a )?human|checking your browser|"
+    r"realizando verificaci[oó]n de seguridad|verificaci[oó]n de seguridad en curso|verifique que es un ser humano|"
+    r"verifica que eres (un )?humano|verificando que eres (un )?humano|"
     r"verifique se voc[eê] [eé] humano|v[eé]rifiez que vous [eê]tes humain|v[eé]rification de s[eé]curit[eé]|"
     r"best[aä]tigen sie, dass sie ein mensch|sicherheits[uü]berpr[uü]fung", re.I)
 CHALLENGE_DOM = "() => !!(window._cf_chl_opt || document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running'))"
@@ -32,15 +34,39 @@ CHALLENGE_DOM = "() => !!(window._cf_chl_opt || document.querySelector('#challen
 CONTINUE = re.compile(r"i['\u2019]?m ready to apply|continue to (apply|application)|apply on (the )?company|"
                       r"go to (the )?application|proceed to (apply|application)", re.I)
 APPLY = re.compile(r"^\s*(easy\s+|quick\s+)?apply\b|apply\s+(now|for|here|on)", re.I)
+# What a board shows when its Apply button wants an account first.
+LOGIN_TEXT = re.compile(r"(sign up|log ?in|sign in|create (a free |an )?account|register) to (apply|continue|view)|"
+                        r"(inicia sesi[oó]n|reg[ií]strate|crea una cuenta) para (postular|aplicar|continuar)", re.I)
+
+FIND_BUDGET = 15.0          # seconds to wait for an Apply button to show up on a loaded page
+SHOTS = Path("data/screenshots")
+
+
+def _title(page) -> str:
+    """The page title, with a time limit. page.title() has none, and a frozen tab froze the whole run (2026-11-22)."""
+    try:
+        return page.locator("title").first.text_content(timeout=500) or ""
+    except Exception as e:
+        if is_closed_error(e):
+            raise
+        return ""
 
 
 def is_challenge(page) -> bool:
-    """Cloudflare-style human check. The bot never touches it; a person solves it."""
+    """Cloudflare-style human check. The bot never touches it; a person solves it. Every read has a time limit."""
     try:
-        if page.evaluate(CHALLENGE_DOM):
-            return True
-        return bool(CHALLENGE_TITLE.search(page.title()) or CHALLENGE_BODY.search(page.inner_text("body", timeout=2000)[:1500]))
-    except Exception:
+        page.wait_for_function(CHALLENGE_DOM, timeout=500)
+        return True
+    except Exception as e:
+        if is_closed_error(e):
+            raise
+    if CHALLENGE_TITLE.search(_title(page)):
+        return True
+    try:
+        return bool(CHALLENGE_BODY.search(page.inner_text("body", timeout=2000)[:1500]))
+    except Exception as e:
+        if is_closed_error(e):
+            raise
         return False
 
 
@@ -72,6 +98,20 @@ def tab_in_challenge(session, tab_id: str) -> bool:
     return bool(CHALLENGE_TITLE.search(tab.get("title") or ""))
 
 
+def wait_tab_titled(session, tab_id: str, seconds: float = 6.0) -> None:
+    """Wait (still disconnected) until the tab shows a real title. While a page loads, Chrome reports its URL as the
+    title; attaching that early can land in the middle of Cloudflare's own check, which then never finishes."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        tab = session.tab(tab_id)
+        if tab is None:
+            raise BrowserClosed("the posting's tab has been closed")
+        title, url = (tab.get("title") or "").strip(), tab.get("url") or ""
+        if title and title not in url:
+            return
+        time.sleep(0.5)
+
+
 def open_page(session, url: str, wait: float, human_wait: float, out=print):
     """Load url and get past any human check. Returns the page, or None while the check is unsolved.
 
@@ -81,6 +121,7 @@ def open_page(session, url: str, wait: float, human_wait: float, out=print):
     if session.can_detach:
         tab = session.open_tab(url)
         time.sleep(wait)
+        wait_tab_titled(session, tab)
         if tab_in_challenge(session, tab):
             if human_wait <= 0:
                 return None
@@ -116,11 +157,53 @@ def find_continue(page):
 
 
 def find_apply(page):
+    """The first VISIBLE Apply link/button, or None. Hidden copies (mobile menus, templates) are skipped, and every
+    lookup has a time limit so a stuck page cannot hang the run."""
     for role in ("link", "button"):
-        loc = page.get_by_role(role, name=APPLY)
-        if loc.count():
-            return loc.first
+        loc = page.get_by_role(role, name=APPLY).filter(visible=True).first
+        try:
+            loc.wait_for(state="attached", timeout=500)
+            return loc
+        except Exception as e:
+            if is_closed_error(e):
+                raise
     return None
+
+
+def wait_for_apply(page, human_wait: float, out, budget: float = FIND_BUDGET):
+    """(button or None, captcha_unsolved). Waits up to `budget` seconds: pages often render the button late."""
+    deadline = time.time() + budget
+    while True:
+        btn = find_apply(page)
+        if btn is not None:
+            return btn, False
+        if is_challenge(page) and not wait_for_human(page, human_wait, out):
+            return None, True
+        if time.time() > deadline:
+            return None, False
+        page.wait_for_timeout(1500)
+
+
+def _snapshot(page, url: str) -> str:
+    """Screenshot of what the bot saw when it gave up, so the next fix is based on evidence, not guesses."""
+    path = SHOTS / ("resolve_" + re.sub(r"[^a-zA-Z0-9]+", "_", url.split("?")[0].split("//")[-1])[-80:] + ".png")
+    try:
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(path), timeout=5000)
+        return str(path)
+    except Exception as e:
+        if is_closed_error(e):
+            raise
+        return "screenshot failed"
+
+
+def _body(page) -> str:
+    try:
+        return page.inner_text("body", timeout=2000)[:4000]
+    except Exception as e:
+        if is_closed_error(e):
+            raise
+        return ""
 
 
 def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, retry_after: float = 5.0,
@@ -130,22 +213,27 @@ def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, ret
     if page is None:
         return None, "captcha"
     ctx = session.ctx
-    btn = find_apply(page)
-    # A tab opened after the first one can still be blank, or about to show a human check, when it is attached.
-    for _ in range(10):
-        if btn is not None:
-            break
-        if is_challenge(page) and not wait_for_human(page, human_wait, out):
-            return None, "captcha"
-        page.wait_for_timeout(1500)
-        btn = find_apply(page)
+    btn, captcha = wait_for_apply(page, human_wait, out)
+    if captcha:
+        return None, "captcha"
     if btn is None:
-        return None, f"no Apply button found (page title: {page.title()[:50]!r}, url: {page.url[:80]})"
-    href = btn.get_attribute("href")
+        # The tab stayed blank or half-built (Ryz Labs 2026-11-22: empty title, URL right, no button for 15s):
+        # open the posting once more in a fresh tab before giving up.
+        page = open_page(session, url, wait, human_wait, out)
+        if page is None:
+            return None, "captcha"
+        ctx = session.ctx
+        btn, captcha = wait_for_apply(page, human_wait, out)
+        if captcha:
+            return None, "captcha"
+    if btn is None:
+        shot = _snapshot(page, url)
+        return None, f"no Apply button found (page title: {_title(page)[:50]!r}, url: {page.url[:80]}, screenshot: {shot})"
+    href = btn.get_attribute("href", timeout=5000)
     here = ats.host(page.url)
     if href and href.startswith("http") and ats.host(href) != here:
         return href, "direct link"
-    before = len(ctx.pages)
+    before = set(ctx.pages)
     try:
         btn.click(timeout=8000)
     except Exception as e:
@@ -155,8 +243,11 @@ def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, ret
     target = page
     while time.time() - started < timeout:
         page.wait_for_timeout(500)
-        if len(ctx.pages) > before:
-            target = ctx.pages[-1]
+        # Only a tab this click opened counts, and only a web page: Chrome's own pages (chrome://history, a new-tab
+        # page) or a tab the person opened meanwhile are not the employer's form (G2i 2026-11-23 -> chrome://history/).
+        new = [p for p in ctx.pages if p not in before and not p.url.startswith(("chrome:", "chrome-", "devtools:", "edge:"))]
+        if new:
+            target = new[-1]
         if ats.host(target.url) not in (here, "", "about:blank"):
             break
         # The board put a "ready to apply?" window in the way: press its continue button (it submits nothing).
@@ -178,12 +269,15 @@ def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, ret
                 pass
     target.wait_for_timeout(1000)
     dest = target.url
+    stayed = ats.host(dest) == here
+    text = _body(target) if stayed else ""
+    shot = _snapshot(target, url) if stayed else ""
     if target is not page:
         target.close()
-    if ats.is_login(dest):
-        return None, f"login wall: log in to {here} first"
-    if ats.host(dest) == here:
-        return None, f"stayed on {here}: probably wants you logged in"
+    if ats.is_login(dest) or LOGIN_TEXT.search(text):
+        return None, f"login wall: log in to {here} first (screenshot: {shot or '-'})"
+    if stayed:
+        return None, f"stayed on {here}: probably wants you logged in (screenshot: {shot})"
     return dest, "clicked"
 
 
@@ -204,6 +298,10 @@ def apply_result(conn, job_id: int, dest: str | None, note: str) -> str:
         conn.execute("UPDATE jobs SET note=? WHERE id=?", (f"apply link not resolved: {note}", job_id))
         conn.commit()
         return f"RETRY LATER ({note})"
+    if not dest.startswith(("http://", "https://")):
+        conn.execute("UPDATE jobs SET note=? WHERE id=?", (f"apply link not resolved: landed on {dest[:60]}", job_id))
+        conn.commit()
+        return f"RETRY LATER (landed on {dest[:60]}, not a web page)"
     name = ats.detect(dest)
     conn.execute("UPDATE jobs SET apply_url=?, ats=?, note=NULL WHERE id=?", (dest, name, job_id))
     conn.execute("UPDATE jobs SET status='queued' WHERE id=? AND status='paused'", (job_id,))
@@ -224,12 +322,15 @@ def is_closed_error(e: Exception) -> bool:
 
 
 def process(conn, session, jobs, human_wait: float, out=print, resolver=None) -> bool:
-    """Resolve each posting. Returns False if the browser window was closed (everything left is untouched)."""
+    """Resolve each posting. Returns False if the run stopped early (window closed or Ctrl+C); the rest stays queued."""
     resolver = resolver or resolve_url
     walls = set()
     for job in jobs:
         try:
             dest, note = resolver(session, job["url"], human_wait=human_wait, out=out)
+        except KeyboardInterrupt:
+            out("\nStopped with Ctrl+C. Nothing was discarded; the postings not done yet are still queued.")
+            return False
         except Exception as e:
             if is_closed_error(e):
                 out("\nThe browser window was closed, so the run stopped. Nothing was discarded; "
@@ -242,7 +343,7 @@ def process(conn, session, jobs, human_wait: float, out=print, resolver=None) ->
             walls.add(ats.host(job["url"]))
     for site in sorted(walls):
         out(f"\n>>> {site} wants you logged in before it shows the Apply link. Log in once, by hand:\n"
-            f"      .\\.venv\\Scripts\\python.exe -m jobbot.login https://{site}\n"
+            f"      python -m jobbot.login https://{site}\n"
             f"    then run this again.")
     return True
 
@@ -274,7 +375,10 @@ def main():
         try:
             process(conn, session, jobs, args.human_wait)
         finally:
-            session.close()
+            try:
+                session.close()
+            except BaseException:   # a Ctrl+C mid-call can leave Playwright half-closed; nothing left to save
+                pass
 
 
 if __name__ == "__main__":

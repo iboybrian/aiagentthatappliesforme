@@ -65,3 +65,38 @@ def test_tracks():
     assert "ai_automation" in match_tracks("n8n Automation Engineer")
     assert "data_analyst" in match_tracks("BI Analyst")
     assert match_tracks("Account Executive") == []
+
+
+def test_tracks_read_spanish_titles_and_the_buying_track():
+    # All of these were thrown away as "off-track title" before 2026-11-23.
+    assert "data_analyst" in match_tracks("Analista de Datos Senior")
+    assert "ai_automation" in match_tracks("Desarrollador Semi Senior · Automatizaciones e Integraciones")
+    assert "demand_planning" in match_tracks("Analista de Planificación de Demanda")
+    assert "data_analyst" in match_tracks("Data Quality Analyst")
+    assert "buying_category" in match_tracks("Category Manager - Home & Office")
+    assert "buying_category" in match_tracks("Comprador Regional")
+    assert "demand_planning" in match_tracks("Global Buyer Planner")
+    assert match_tracks("UX/UI Designer") == [] and match_tracks("Finance Manager") == []
+    assert match_tracks("Social Media Manager") == []   # "media" must not count as the Spanish "IA"
+
+
+def test_recheck_titles_requeues_on_track_postings_that_are_still_eligible(tmp_path):
+    import json
+    from jobbot import db, discover
+    conn = db.connect(tmp_path / "t.db")
+    now = time.time()
+    loc = lambda *r: json.dumps({"restrictions": list(r), "tz": []})
+    rows = [("1", "Analista de Datos", loc(), now - 86400),               # on-track now, eligible -> new
+            ("2", "Comprador Regional", loc("United States"), now - 86400),  # on-track now, US only -> real reason
+            ("3", "UX Designer", loc(), now - 86400),                      # still off-track
+            ("4", "Category Manager", loc(), now - 60 * 86400)]            # on-track now, too old
+    for ext, title, lr, posted in rows:
+        jid = db.add_job(conn, board="himalayas", external_id=ext, url="u" + ext, title=title, location_raw=lr,
+                         posted_at=str(int(posted)))
+        db.skip_job(conn, jid, "off-track title")
+    discover.recheck_titles(conn, out=lambda *_: None)
+    got = {r["title"]: (r["status"], r["skip_reason"]) for r in conn.execute("SELECT title, status, skip_reason FROM jobs")}
+    assert got["Analista de Datos"] == ("new", None)
+    assert got["Comprador Regional"][1].startswith("location: United States")
+    assert got["UX Designer"] == ("skipped", "off-track title")
+    assert got["Category Manager"] == ("skipped", "older than 30 days")

@@ -51,7 +51,10 @@ def _handle_tap(conn, cq: dict, out) -> int:
     if not decision:
         return 0
     db.set_decision(conn, int(app_id), decision)
-    notify.answer_callback(cq["id"], "Aceptado, lo envío." if decision == "approved" else "Rechazado.")
+    try:   # Telegram refuses to acknowledge a tap older than a few minutes; the decision is already saved
+        notify.answer_callback(cq["id"], "Aceptado, lo envío." if decision == "approved" else "Rechazado.")
+    except notify.NotifyError:
+        pass
     msg = cq.get("message") or {}
     label = "✅ Aceptado — enviando..." if decision == "approved" else "❌ Rechazado, no se envía."
     try:
@@ -72,8 +75,10 @@ def _handle_reply(conn, msg: dict, out) -> int:
     db.answer_pending(conn, row["id"], answer)
     if row["field_label"]:
         db.save_learned(conn, row["field_label"], answer)
+    resumed = db.resume_answered_jobs(conn, row["field_label"])
     try:
-        notify.send_message("Gracias, la uso de ahora en adelante. Corre jobbot.draft de nuevo para esa vacante.")
+        notify.send_message("Gracias, la uso de ahora en adelante." +
+                            (" Esa vacante vuelve a la cola: el próximo jobbot.draft la prepara." if resumed else ""))
     except Exception:
         pass
     out(f"  learned answer for: {(row['field_label'] or row['prompt'])[:60]}")

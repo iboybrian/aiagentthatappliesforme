@@ -16,6 +16,11 @@ def test_ats_detect():
     assert ats.detect("https://notgreenhouse.io/x") is None
 
 
+@pytest.fixture(autouse=True)
+def _shots_in_tmp(tmp_path, monkeypatch):
+    monkeypatch.setattr(resolve, "SHOTS", tmp_path / "shots")   # never litter data/screenshots from tests
+
+
 @pytest.fixture
 def conn(tmp_path):
     c = db.connect(tmp_path / "t.db")
@@ -41,6 +46,11 @@ def test_apply_result_supported_unsupported_forbidden_unresolved(conn):
     assert row(conn, 4)["status"] == "queued" and "not resolved" in row(conn, 4)["note"] and row(conn, 4)["skip_reason"] is None
     resolve.apply_result(conn, 5, "https://careers.example.com/j", "x")
     assert "careers.example.com" in row(conn, 5)["skip_reason"]
+
+
+def test_a_chrome_internal_page_is_never_taken_for_the_employer_form(conn):
+    assert "RETRY LATER" in resolve.apply_result(conn, 1, "chrome://history/", "clicked")
+    assert row(conn, 1)["status"] == "queued" and row(conn, 1)["apply_url"] is None
 
 
 def test_captcha_pauses_and_asks_then_success_clears_it(conn):
@@ -157,9 +167,9 @@ def test_waits_for_a_blank_page_to_render_its_apply_button(server, session):
 
 def test_resolve_no_button_and_wall(server, session):
     dest, note = resolve.resolve_url(session, server + "/none", wait=0.2)
-    assert dest is None and note.startswith("no Apply button found")
+    assert dest is None and note.startswith("no Apply button found") and "screenshot" in note
     dest, note = resolve.resolve_url(session, server + "/wall", wait=0.2, timeout=2, retry_after=1)
-    assert dest is None and "stayed" in note
+    assert dest is None and note.startswith("login wall")   # the page says "Sign up to apply"
 
 
 def test_challenge_is_reported_not_treated_as_missing_button(server, session):

@@ -52,6 +52,19 @@ def test_ask_user_pauses_job(conn):
     assert conn.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()[0] == "paused"
 
 
+def test_an_answered_question_puts_its_posting_back_in_the_queue(conn):
+    a = db.add_job(conn, **job(external_id="a"))
+    b = db.add_job(conn, **job(external_id="b"))
+    q1 = db.ask_user(conn, a, "missing_fact", "missing: start?", field_label="Start date")
+    db.ask_user(conn, a, "missing_fact", "missing: start? (asked again)", field_label="Start date ")
+    db.ask_user(conn, b, "missing_fact", "missing: salary?", field_label="Salary")
+    db.answer_pending(conn, q1, "December 15")
+    db.save_learned(conn, "Start date", "December 15")
+    assert db.resume_answered_jobs(conn, "Start date") == [a]       # the duplicate question closes with it
+    status = lambda i: conn.execute("SELECT status FROM jobs WHERE id=?", (i,)).fetchone()[0]
+    assert status(a) == "queued" and status(b) == "paused"          # b still waits for its own answer
+
+
 def test_connect_creates_missing_folder(tmp_path):
     c = db.connect(tmp_path / "nested" / "data" / "t.db")
     assert (tmp_path / "nested" / "data" / "t.db").exists()
