@@ -95,10 +95,11 @@ def facts_summary(f: dict) -> str:
     Besides skill years, the newest roles go in too: the resumes can be older than the current job
     (Category Buyer at Office Depot since 2026-10 is in the facts file, not on any resume)."""
     lines = []
-    for key, label in SKILL_LABELS.items():
+    skills = f.get("skills") or {}
+    for key in [*SKILL_LABELS, *(k for k in skills if k not in SKILL_LABELS)]:   # any confirmed skill, not just the built-in list
         y = facts.years(f, key)
         if y is not None:
-            lines.append(f"- {label}: about {y} years")
+            lines.append(f"- {SKILL_LABELS.get(key, key.replace('_', ' '))}: about {y} years")
     for key in ("automation", "ai", "agentic_workflows"):
         entry = (f.get("claimed_years") or {}).get(key) or {}
         if entry.get("confirmed") is True and isinstance(entry.get("years"), (int, float)):
