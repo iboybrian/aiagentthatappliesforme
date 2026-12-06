@@ -17,7 +17,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from jobbot import ats, db
+from jobbot import ats, db, review
 from jobbot.browser import BrowserClosed, start
 
 # Cloudflare shows its check in the browser's language, so match the title in several languages,
@@ -295,6 +295,8 @@ def apply_result(conn, job_id: int, dest: str | None, note: str) -> str:
             db.ask_user(conn, job_id, "captcha", f"Human check blocked this posting. Open it, solve the check by hand: {url}")
         return "PAUSED (human check: solve it by hand)"
     if dest is None:
+        row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        review.log_failure(dict(row) if row else {"id": job_id}, "resolve", note)
         conn.execute("UPDATE jobs SET note=? WHERE id=?", (f"apply link not resolved: {note}", job_id))
         conn.commit()
         return f"RETRY LATER ({note})"
@@ -352,6 +354,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default="data/jobbot.db")
     ap.add_argument("--limit", type=int, default=10)
+    ap.add_argument("--board", default=None, help="only postings from this board (e.g. latojobs) — after logging in to just one")
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--human-wait", type=float, default=150, help="seconds to wait for you to solve a human check (0 = don't wait)")
     ap.add_argument("--retry", action="store_true", help="re-queue postings an earlier version wrongly skipped as unresolved")
@@ -365,8 +368,10 @@ def main():
         conn.commit()
         print(f"Re-queued {n} posting(s).")
     jobs = conn.execute("SELECT id, board, title, company, url FROM jobs WHERE apply_url IS NULL AND board != 'getonbrd' AND "
+                        "(? IS NULL OR board = ?) AND "
                         "(status='queued' OR (status='paused' AND id IN (SELECT job_id FROM pending_questions "
-                        "WHERE kind='captcha' AND answered_at IS NULL))) ORDER BY id LIMIT ?", (args.limit,)).fetchall()
+                        "WHERE kind='captcha' AND answered_at IS NULL))) ORDER BY id LIMIT ?",
+                        (args.board, args.board, args.limit)).fetchall()
     if not jobs:
         print("Nothing to resolve (no queued postings without an apply link).")
         return

@@ -14,10 +14,10 @@ import json
 from pathlib import Path
 
 from jobbot import db
-from jobbot.sources import getonbrd, himalayas
+from jobbot.sources import getonbrd, himalayas, latojobs
 from jobbot.tracks import all_queries, match_tracks
 
-SOURCES = {"getonbrd": getonbrd, "himalayas": himalayas}
+SOURCES = {"getonbrd": getonbrd, "himalayas": himalayas, "latojobs": latojobs}
 
 
 def run(conn, boards, queries, pages=2, out=print):

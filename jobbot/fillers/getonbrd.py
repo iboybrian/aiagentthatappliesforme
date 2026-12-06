@@ -60,15 +60,49 @@ def _select_resume(page, resume_key: str) -> str | None:
     return match["t"]
 
 
+QUESTIONS_JS = r"""
+() => [...document.querySelectorAll('.question')].map(q => {
+  const p = q.querySelector('p');
+  const label = (p ? p.innerText : '').replace(/\s+/g, ' ').trim();
+  const ta = q.querySelector('textarea');
+  if (ta) return {key: ta.id, label, kind: 'textarea', required: ta.required, options: [], ids: {}};
+  const boxes = [...q.querySelectorAll('input[type=radio], input[type=checkbox]')];
+  if (!boxes.length) return null;
+  const ids = {};
+  boxes.forEach(b => {
+    const l = q.querySelector(`label[for="${CSS.escape(b.id)}"]`);
+    ids[(l ? l.innerText : b.value).replace(/\s+/g, ' ').trim()] = b.id;
+  });
+  return {key: boxes[0].name, label, kind: boxes[0].type === 'radio' ? 'select' : 'multi',
+          required: boxes.some(b => b.required) || !!q.querySelector('.required'), options: Object.keys(ids), ids};
+}).filter(Boolean)
+"""
+
+
 def _question_rows(page) -> list[tuple[str, Field]]:
-    """(css selector, Field) for every open question on the 'questions' screen, in document order."""
-    rows = page.eval_on_selector_all(
-        "textarea[name='text_area']",
-        "(els) => els.map(el => { const q = el.closest('.question'); "
-        "const p = q ? q.querySelector('p') : null; "
-        "return {id: el.id, label: (p ? p.innerText : '').trim(), max: el.maxLength || 1500}; })",
-    )
-    return [(f"#{r['id']}", Field(r["id"], r["label"], "textarea", True)) for r in rows if r["id"]]
+    """(css selector, Field) for every question on the 'questions' screen, in document order.
+
+    Open questions are a <textarea>; pick-one / pick-many ones (data-type="choice") are radios or
+    checkboxes whose text sits in a <label for=...>. Only textareas were read before 2026-11-24, so a
+    posting with choice questions (Softserve: English level, contact channel) never got past this screen."""
+    rows = page.evaluate(QUESTIONS_JS)
+    return [(f"#{r['key']}" if r["kind"] == "textarea" else r["key"],
+             Field(r["key"], r["label"], r["kind"], bool(r["required"]), r["options"], {"ids": r["ids"]}))
+            for r in rows if r["key"]]
+
+
+def _fill_question(page, sel: str, f: Field, value) -> None:
+    if f.kind == "textarea":
+        page.fill(sel, str(value))
+        return
+    for v in (value if isinstance(value, list) else [value]):
+        box = page.locator(f'[id="{f.meta["ids"][v]}"]')
+        if not box.is_checked():
+            page.locator(f'label[for="{f.meta["ids"][v]}"]').click()
+
+
+def on_preview(page) -> bool:
+    return "job_application_preview=true" in page.url or page.get_by_text("Enviar postulación ahora", exact=False).count() > 0
 
 
 def run_through_preview(page, job: dict, facts: dict, resume_key: str, resume_file: str | None,
@@ -140,7 +174,9 @@ def run_through_preview(page, job: dict, facts: dict, resume_key: str, resume_fi
             try:
                 for sel, f in rows:
                     a = plan.answers[f.key]
-                    page.fill(sel, str(a.value))
+                    if a.value in (None, "", []):
+                        continue
+                    _fill_question(page, sel, f, a.value)
                     logged.append((f.label, str(a.value), a.source, a.ref))
             except Exception as e:
                 return f"stuck filling a posting question: {str(e)[:100]}", logged, asks
@@ -150,6 +186,8 @@ def run_through_preview(page, job: dict, facts: dict, resume_key: str, resume_fi
             return f"stuck leaving the questions screen: {str(e)[:100]}", logged, asks
 
     page.wait_for_timeout(1000)
+    if not on_preview(page):   # a rejected screen reloads itself; it used to be reported as DRAFTED anyway
+        return f"did not reach the preview (still on {page.url.split('?')[-1][:40]}); check the window", logged, asks
     return None, logged, asks
 
 

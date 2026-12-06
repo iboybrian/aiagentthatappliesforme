@@ -134,3 +134,44 @@ def test_pronouns_only_from_facts_and_matched_to_the_form_wording():
     assert A.plan([Field("p", "Pronouns", "text")], facts, JOB).answers["p"].value == "He/Him/His"
     gender = Field("g", "Gender", "select", True, ["Male", "Female"])
     assert A.plan([gender], facts, JOB).answers["g"].ask  # pronouns never stand in for gender
+
+
+# --- fit_to_field: free-text Telegram replies and dates (COULD NOT RETYPE, 2026-11-24) ---
+from datetime import date as _date
+
+from jobbot.answers import Field as _F, fit_to_field, iso_date, rule_answer
+
+_LOC_GT = ["LATAM - Argentina (Any, Buenos Aires, Argentina)", "LATAM - Guatemala (Guatemala City, Guatemala, Guatemala)",
+           "LATAM - Mexico (Any, Ciudad de México, Mexico)"]
+_LOC_NO_GT = ["Argentina (Córdoba, Córdoba, Argentina)", "Bogotá (Bogotá, Distrito Capital de Bogotá, Colombia)"]
+_REPLY = "Guatemala. Si no deja eleji la primera no me molesta el lugar"
+
+
+def test_free_text_reply_picks_the_matching_option():
+    f = _F("candidate.locations.value", "What is your preferred work location?", "multi", True, _LOC_GT)
+    assert fit_to_field(f, [_REPLY]) == [_LOC_GT[1]]
+
+
+def test_free_text_reply_falls_back_to_first_option_when_it_says_so():
+    f = _F("candidate.locations.value", "What is your preferred work location?", "multi", True, _LOC_NO_GT)
+    assert fit_to_field(f, [_REPLY]) == [_LOC_NO_GT[0]]
+
+
+def test_unmatched_option_without_permission_is_none():
+    f = _F("k", "Preferred location?", "select", True, _LOC_NO_GT)
+    assert fit_to_field(f, "Guatemala") is None
+
+
+def test_dates_become_iso():
+    today = _date(2026, 11, 24)
+    assert iso_date("December 15", today) == "2026-12-15"
+    assert iso_date("15 de enero", today) == "2027-01-15"
+    assert iso_date("15/12/2026", today) == "2026-12-15"
+    assert iso_date("2026-12-15", today) == "2026-12-15"
+    assert iso_date("asap", today) is None
+
+
+def test_learned_answer_is_fitted_to_the_form():
+    f = _F("k", "What is your preferred work location?", "multi", True, _LOC_NO_GT)
+    a = rule_answer(f, {"learned": {"What is your preferred work location?": _REPLY}}, {}, None)
+    assert a.value == [_LOC_NO_GT[0]] and a.source == "facts"

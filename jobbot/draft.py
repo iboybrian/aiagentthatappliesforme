@@ -28,13 +28,26 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from jobbot import answers, db, facts, llm, notify, resolve, resumes, scoring
+from jobbot import answers, db, facts, llm, notify, resolve, resumes, review, scoring
 from jobbot.apply import best_resume
 from jobbot.browser import start
 from jobbot.env import load_env
 from jobbot.fillers import FILLERS, MULTISTEP
 
 SHOTS = Path("data/screenshots")
+
+
+def _fail_shot(page, tag: str) -> str | None:
+    """Best-effort screenshot of what the bot saw right before giving up, for later review."""
+    if page is None:
+        return None
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    path = SHOTS / f"review_{tag}.png"
+    try:
+        page.screenshot(path=str(path), full_page=True, timeout=10000)
+        return str(path)
+    except Exception:
+        return None
 
 
 def _already_drafted(conn, job_id: int) -> bool:
@@ -69,6 +82,7 @@ def draft_getonbrd(conn, session, job, facts_data, resume_texts, client, model, 
     from jobbot.fillers import getonbrd
     page = resolve.open_page(session, job["apply_url"], wait=4, human_wait=60, out=out)
     if page is None:
+        review.log_failure(dict(job), "draft", "human check not solved")
         return "LEFT FOR MANUAL REVIEW (human check not solved)"
     if "job_application_preview=true" in page.url:
         # GetOnBrd redirected straight to an existing draft (one was already started outside
@@ -91,6 +105,7 @@ def draft_getonbrd(conn, session, job, facts_data, resume_texts, client, model, 
         if asks:
             _ask_pending(conn, dict(job), asks, out)
             return f"ASKED ON TELEGRAM ({len(asks)} question(s)); run jobbot.draft again once answered"
+        review.log_failure(dict(job), "draft", problem, _fail_shot(page, f"job{job['id']}_draft"))
         return f"LEFT FOR MANUAL REVIEW ({problem[:100]})"
     app_id = db.start_application(conn, job["id"], key, score, "live", status="drafted")
     for label, value, source, ref in logged:
@@ -112,9 +127,11 @@ def draft_single(conn, session, job, facts_data, resume_texts, client, model, ou
     filler = FILLERS[job["ats"]]
     page = resolve.open_page(session, job["apply_url"], wait=4, human_wait=60, out=out)
     if page is None:
+        review.log_failure(dict(job), "draft", "human check not solved")
         return "LEFT FOR MANUAL REVIEW (human check not solved)"
     fields = filler.read_fields(page)
     if not fields:
+        review.log_failure(dict(job), "draft", "no form found", _fail_shot(page, f"job{job['id']}_nofields"))
         return "LEFT FOR MANUAL REVIEW (no form found)"
     key, score = best_resume(conn, job["id"])
     try:
@@ -183,6 +200,7 @@ def main() -> None:
                     fn = draft_getonbrd if job["ats"] in MULTISTEP else draft_single
                     label = fn(conn, session, job, facts_data, texts, client, llm.model_name(), print)
                 except Exception as e:
+                    review.log_failure(dict(job), "draft", str(e))
                     label = f"ERROR ({str(e)[:150]})"
                 print(f"==> {job['title'][:50]} - {job['company']}: {label}")
         finally:

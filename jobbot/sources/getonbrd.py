@@ -3,7 +3,7 @@
 import time
 from urllib.parse import quote
 
-from jobbot.sources.common import FLOOR_USD_MONTH, MAX_AGE_DAYS, get_json
+from jobbot.sources.common import FLOOR_USD_MONTH, MAX_AGE_DAYS, get_json, is_nearby
 
 BOARD = "getonbrd"
 
@@ -27,7 +27,7 @@ def eligibility(raw: dict, now: float | None = None) -> str | None:
         # Remote, but only for people in the listed countries/regions. The
         # country list is under location_tenants, not `countries` (always "Remote").
         places = _places(a)
-        if not ({"guatemala", "central_america"} & places):
+        if not ({"guatemala", "central_america"} & places) and not any(is_nearby(p) for p in places):
             shown = ", ".join(sorted(places))[:50] or "no country listed"
             return f"remote only within {shown}"
     elif mode != "fully_remote":

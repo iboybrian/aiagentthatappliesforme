@@ -13,6 +13,20 @@ MAX_AGE_DAYS = 30
 # postings that pin hours anywhere from Pacific (-8, with slack) to Atlantic (-3).
 TZ_OK = range(-9, -2)
 
+# Remote postings limited to another Latin American country (or Portugal) are kept and scored anyway
+# (decision 2026-11-24): companies hiring "Brazil only" or "Mexico only" for nearshore work sometimes take a
+# Guatemala-based contractor, and Brian wants volume. US/UK/Canada/EU/Asia-only postings are still dropped.
+NEARBY_COUNTRIES = {
+    "mexico", "méxico", "brazil", "brasil", "argentina", "colombia", "costa rica", "chile", "peru", "perú",
+    "ecuador", "bolivia", "uruguay", "paraguay", "venezuela", "el salvador", "honduras", "nicaragua", "panama",
+    "panamá", "dominican republic", "republica dominicana", "puerto rico", "south america", "portugal",
+}
+
+
+def is_nearby(place: str) -> bool:
+    """True for a Latin American country/region name or Get on Board slug ('costa_rica')."""
+    return str(place).strip().lower().replace("_", " ") in NEARBY_COUNTRIES
+
 
 def _backoff(e: urllib.error.HTTPError, attempt: int) -> float:
     """Seconds to wait before retrying: what the server asked for (Retry-After), else 3, 6, 12, 24."""
@@ -29,6 +43,28 @@ def get_json(url: str, retries: int = 5, pause: float = 0.8):
             req = urllib.request.Request(url, headers=HEADERS)
             with urllib.request.urlopen(req, timeout=30) as r:
                 data = json.load(r)
+            time.sleep(pause)
+            return data
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 502, 503) and attempt < retries - 1:
+                time.sleep(_backoff(e, attempt))
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt < retries - 1:
+                time.sleep(2 ** (attempt + 1))
+                continue
+            raise
+
+
+def get_html(url: str, retries: int = 5, pause: float = 0.8) -> str:
+    """Like get_json, but for boards with no JSON API: fetch raw server-rendered HTML."""
+    html_headers = {**HEADERS, "Accept": "text/html"}
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers=html_headers)
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = r.read().decode("utf-8", errors="replace")
             time.sleep(pause)
             return data
         except urllib.error.HTTPError as e:

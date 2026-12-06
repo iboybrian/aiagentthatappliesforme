@@ -30,6 +30,12 @@ def test_himalayas_country_only_and_us_only_skipped():
     assert "location" in himalayas.eligibility(him(locationRestrictions=["Hungary"]), NOW)
 
 
+def test_himalayas_other_latam_country_kept():   # decision 2026-11-24: apply anyway
+    assert himalayas.eligibility(him(locationRestrictions=["Brazil"]), NOW) is None
+    assert himalayas.eligibility(him(locationRestrictions=["Mexico"]), NOW) is None
+    assert "location" in himalayas.eligibility(him(locationRestrictions=["India"]), NOW)
+
+
 def test_himalayas_timezone_expiry_age_pay():
     assert "timezone" in himalayas.eligibility(him(timezoneRestrictions=[1, 2]), NOW)
     assert himalayas.eligibility(him(timezoneRestrictions=[-5]), NOW) is None
@@ -45,7 +51,9 @@ def test_getonbrd_modalities():
     assert getonbrd.eligibility(gob(remote_modality="hybrid"), NOW) == "hybrid"
     local = lambda *ids: gob(remote_modality="remote_local", location_tenants={"data": [{"id": i} for i in ids]},
                              location_regions={"data": []})
-    assert "within chile" in getonbrd.eligibility(local("chile"), NOW)
+    assert getonbrd.eligibility(local("chile"), NOW) is None            # other LATAM country: kept (2026-11-24)
+    assert getonbrd.eligibility(local("costa_rica"), NOW) is None
+    assert "within spain" in getonbrd.eligibility(local("spain"), NOW)
     assert "no country listed" in getonbrd.eligibility(local(), NOW)
     assert getonbrd.eligibility(local("mexico", "guatemala"), NOW) is None
     region = gob(remote_modality="remote_local", location_tenants={"data": []},

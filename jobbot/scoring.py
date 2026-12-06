@@ -30,10 +30,12 @@ How to score:
 (for example dbt, Snowflake, Databricks, HubSpot, Salesforce, Zoho, ClickUp, GoHighLevel, LangChain, a given \
 cloud provider or ERP) is a GAP, not a blocker: subtract about 5-15 points depending on how central it is, and \
 less when the candidate has used a similar tool. Never cap a score because of a missing tool.
-- Hard blockers, and only these, cap that resume at 40: legal residency or work authorization in a specific \
-country, a language other than Spanish/English, a security clearance or professional license, a degree in an \
-unrelated field that the posting says is mandatory, or required years of experience more than double what the \
-candidate has. List each hard blocker in "blockers"; do not list tool gaps there.
+- Hard blockers, and only these, cap that resume at 40: a language other than Spanish/English, a security \
+clearance or professional license, a degree in an unrelated field that the posting says is mandatory, or required \
+years of experience more than double what the candidate has. List each hard blocker in "blockers"; do not list \
+tool gaps there.
+- Location is NOT a blocker: a remote role limited to another country (for example Brazil, Mexico, Colombia, \
+Costa Rica) is scored on the work alone; subtract at most 5 points for it and mention it in "blockers".
 - Seniority: judge years from the dates in the resumes, counting up to [TODAY], unless the verified experience \
 says more. Staff, principal, director or head-of roles score low unless a resume shows equivalent scope.
 - The candidate is based in Guatemala, works as a remote contractor, and writes English at an advanced level.

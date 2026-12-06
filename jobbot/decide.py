@@ -108,13 +108,42 @@ def send_single(conn, session, app_row, out) -> str:
         return "PAUSED (human check not solved)"
     fields = filler.read_fields(page)
     stored = _rebuild_answers(app_row["error"] or "{}")
+    for f in fields:   # plans saved before fit_to_field existed can hold free text for a checkbox list or a date
+        a = stored.get(f.key)
+        if a is not None:
+            stored[f.key] = answers_mod.Answer(answers_mod.fit_to_field(f, a.value), a.source, a.ref)
     failed = filler.fill(page, fields, stored)
     if failed:
-        return f"COULD NOT RETYPE {len(failed)} field(s); check the window"
+        labels = {f.key: f.label for f in fields}
+        names = "; ".join(f"{labels.get(k) or k}={stored[k].value!r}"[:90] for k in failed if k in stored)
+        return f"COULD NOT RETYPE {len(failed)} field(s): {names}; check the window"
     if not send(page, filler):
-        return "SEND NOT CONFIRMED (form still on screen; check the window)"
+        return "SEND NOT CONFIRMED (" + _why_not_sent(page, app_row["id"]) + ")"
     db.mark_submitted(conn, app_row["id"])
     return "SENT"
+
+
+def _why_not_sent(page, app_id) -> str:
+    """After a send that never left the form: what's on screen (hCaptcha, a field error), plus a screenshot."""
+    bits = []
+    try:
+        if page.locator('iframe[src*="hcaptcha"][title*="challenge" i], iframe[src*="hcaptcha"][title*="desaf" i]').count():
+            bits.append("hCaptcha challenge open: solve it in the window while decide waits")
+        errs = page.evaluate("""() => [...document.querySelectorAll('[role=alert], [aria-invalid=true]')]
+            .map(e => e.getAttribute('aria-invalid') === 'true' ? 'invalid: ' + (e.name || e.id) : e.innerText.trim())
+            .filter(t => t).slice(0, 4)""")
+        bits += errs
+    except Exception:
+        pass
+    try:
+        from jobbot.apply import SHOTS
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        shot = SHOTS / f"send_failed_{app_id}.png"
+        page.screenshot(path=str(shot), full_page=True, timeout=15000)
+        bits.append(f"screenshot {shot}")
+    except Exception:
+        pass
+    return "; ".join(bits)[:300] or "form still on screen"
 
 
 def send_approved(conn, out=print) -> int:

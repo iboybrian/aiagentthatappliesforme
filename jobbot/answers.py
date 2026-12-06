@@ -185,6 +185,78 @@ def as_kind(f: Field, choice: str) -> str | list[str]:
     return [choice] if f.kind == "multi" else choice
 
 
+MONTHS = {m: i for i, names in enumerate([
+    ("january", "jan", "enero", "ene"), ("february", "feb", "febrero"), ("march", "mar", "marzo"),
+    ("april", "apr", "abril", "abr"), ("may", "mayo"), ("june", "jun", "junio"), ("july", "jul", "julio"),
+    ("august", "aug", "agosto", "ago"), ("september", "sep", "sept", "septiembre", "setiembre"),
+    ("october", "oct", "octubre"), ("november", "nov", "noviembre"), ("december", "dec", "diciembre", "dic"),
+], start=1) for m in names}
+FIRST_OPTION_OK = re.compile(r"\b(la primera|el primero|first one|the first|cualquiera|any of them|whichever)\b", re.I)
+
+
+def iso_date(text: str, today=None) -> str | None:
+    """'December 15', '15 de diciembre', '15/12/2026', '2026-12-15' -> 'YYYY-MM-DD'. A date with no year is the
+    next one on or after today. None when it can't be read. Date inputs reject anything but ISO."""
+    from datetime import date
+    today = today or date.today()
+    s = str(text).strip().lower()
+    try:
+        return date.fromisoformat(s[:10]).isoformat()
+    except ValueError:
+        pass
+    m = re.search(r"\b(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})\b", s)    # day/month/year (Latin American order)
+    if m:
+        d, mo, y = map(int, m.groups())
+        try:
+            return date(y, mo, d).isoformat()
+        except ValueError:
+            return None
+    words = re.findall(r"[a-záéíóú]+|\d+", s)
+    month = next((MONTHS[w] for w in words if w in MONTHS), None)
+    nums = [int(w) for w in words if w.isdigit()]
+    day = next((n for n in nums if 1 <= n <= 31), None)
+    year = next((n for n in nums if n >= 1900), None)
+    if not month or not day:
+        return None
+    try:
+        out = date(year or today.year, month, day)
+        if not year and out < today:
+            out = date(today.year + 1, month, day)
+        return out.isoformat()
+    except ValueError:
+        return None
+
+
+def fit_to_field(f: Field, value, today=None):
+    """Make a stored or typed-by-hand answer something the form accepts: an option copied exactly for
+    select/multi, YYYY-MM-DD for a date. Returns None when it can't (the caller asks or leaves it).
+
+    A Telegram reply is free text ('Guatemala. Si no deja elegí la primera...'); typed as-is into a
+    checkbox list or a date input it made the send fail with 'COULD NOT RETYPE' (2026-11-24)."""
+    if value in (None, "", []) or isinstance(value, bool):
+        return value
+    if f.kind == "date":
+        return iso_date(value, today)
+    if not f.options or f.kind not in ("select", "multi"):
+        return value
+    wanted = value if isinstance(value, list) else [value]
+    chosen = []
+    for w in wanted:
+        w = str(w)
+        hit = w if w in f.options else pick(f.options, w.strip())
+        if hit is None:   # free text: try each sentence/clause, then each longer word
+            parts = [p.strip() for p in re.split(r"[.,;:\n]| - ", w) if p.strip()]
+            words = [x for x in re.findall(r"[^\W\d_]{4,}", w)]
+            hit = next((h for p in parts + words if (h := pick(f.options, p))), None)
+        if hit is None and FIRST_OPTION_OK.search(w):
+            hit = f.options[0]
+        if hit and hit not in chosen:
+            chosen.append(hit)
+    if not chosen:
+        return None
+    return chosen if f.kind == "multi" else chosen[0]
+
+
 def protected_answer(f: Field, facts: dict) -> Answer:
     """Only entries the candidate put in facts.eeo themselves are used: hispanic_or_latino
     (consent 2026-10-01) and pronouns (consent 2026-10-04). Everything else is never answered."""
@@ -262,7 +334,10 @@ def rule_answer(f: Field, facts: dict, job: dict, resume_file: str | None) -> An
     label = f.label.strip()
     learned = (facts.get("learned") or {}).get(label)
     if known(learned):
-        return Answer(as_kind(f, learned) if f.options else learned, "facts", "learned")
+        fitted = fit_to_field(f, learned)
+        if fitted not in (None, "", []):
+            return Answer(fitted, "facts", "learned")
+        # the learned reply doesn't fit this form (no matching option / unreadable date): let the LLM or Telegram handle it
     if f.kind == "file":
         if COVER_FILE.search(label):
             return Answer(None, "left_blank") if not f.required else Answer(None, "telegram", ask="cover letter file required")

@@ -21,4 +21,11 @@ fill = generic.fill
 
 
 def submit_button(page):
-    return page.locator('#btn-submit, form button[type="submit"]').first
+    """#btn-submit is the real, visible button Lever uses to submit via JS. Some postings also
+    render a hidden `<button type="submit" id="hcaptchaSubmitBtn">` earlier in the DOM; matching
+    on type=submit alone picks that hidden one first and `.click()` hangs waiting for it to
+    become visible (seen 2026-11-25 on CI&T's posting). Prefer #btn-submit whenever it exists."""
+    btn = page.locator('#btn-submit')
+    if btn.count():
+        return btn.first
+    return page.locator('form button[type="submit"]').first
