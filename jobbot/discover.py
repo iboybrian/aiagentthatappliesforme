@@ -14,10 +14,13 @@ import json
 from pathlib import Path
 
 from jobbot import db
-from jobbot.sources import getonbrd, himalayas, latojobs
+from jobbot.sources import ashby, companyboards, getonbrd, greenhouse, himalayas, latojobs, lever
 from jobbot.tracks import all_queries, match_tracks
 
-SOURCES = {"getonbrd": getonbrd, "himalayas": himalayas, "latojobs": latojobs}
+SOURCES = {"getonbrd": getonbrd, "himalayas": himalayas, "latojobs": latojobs,
+           # company ATS boards (2026-12-08): form already supported, no resolve step needed
+           "greenhouse": greenhouse, "lever": lever, "ashby": ashby}
+COMPANY_BOARDS = {"greenhouse", "lever", "ashby"}
 
 
 def run(conn, boards, queries, pages=2, out=print):
@@ -43,6 +46,7 @@ def run(conn, boards, queries, pages=2, out=print):
                 tracks = match_tracks(*src.track_text(raw))
                 why = None if tracks else "off-track title"
                 why = why or src.eligibility(raw)
+                why = why or _duplicate_of(conn, name, job)
                 job_id = db.add_job(conn, **job)
                 if job_id is None:
                     stats["already_known"] += 1
@@ -60,6 +64,24 @@ def run(conn, boards, queries, pages=2, out=print):
     return summary
 
 
+def _duplicate_of(conn, board, job) -> str | None:
+    """A company-board posting already seen through another board (Himalayas/LatoJobs link to the same
+    Greenhouse/Lever/Ashby form): never draft or send it twice. Matches the ATS posting id in apply_url."""
+    if board not in COMPANY_BOARDS:
+        return None
+    pid = job["external_id"].split(":", 1)[-1]
+    if len(pid) < 8:
+        return None
+    row = conn.execute("SELECT id FROM jobs WHERE board != ? AND (apply_url LIKE ? OR url LIKE ?) LIMIT 1",
+                       (board, f"%{pid}%", f"%{pid}%")).fetchone()
+    if row:
+        return f"duplicate of job #{row['id']}"
+    # Same role posted several times (Truelogic: 9 postings for 5 roles, one per country): apply once.
+    row = conn.execute("SELECT id FROM jobs WHERE lower(company)=lower(?) AND lower(title)=lower(?) "
+                       "AND status != 'skipped' LIMIT 1", (job["company"], job["title"])).fetchone()
+    return f"same role already at #{row['id']}" if row else None
+
+
 def _num(v):
     try:
         return float(v) if v not in (None, "") else None
@@ -69,6 +91,8 @@ def _num(v):
 
 def raw_from_row(row) -> dict:
     """Rebuild enough of a board's API record from a stored job to run its track and eligibility checks again."""
+    if row["board"] in COMPANY_BOARDS:
+        return companyboards.raw_from_row(row)
     if row["board"] == "himalayas":
         try:
             loc = json.loads(row["location_raw"] or "{}")
