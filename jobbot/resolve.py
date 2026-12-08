@@ -12,6 +12,7 @@ filler yet, or to LinkedIn/Indeed, are marked skipped with the reason.
 
 import argparse
 import re
+from urllib.parse import urlparse
 import time
 from pathlib import Path
 
@@ -197,6 +198,17 @@ def _snapshot(page, url: str) -> str:
         return "screenshot failed"
 
 
+EASY_APPLY = re.compile(r"^\s*Apply to .+$", re.M)
+
+
+def _redirected_away(asked: str, landed: str) -> bool:
+    """True when the board sent us somewhere that no longer names the posting (its slug/id is gone from the URL)."""
+    slug = urlparse(asked).path.rstrip("/").rsplit("/", 1)[-1]
+    if not slug or len(slug) < 6:
+        return False
+    return ats.host(asked) == ats.host(landed) and slug not in landed
+
+
 def _body(page) -> str:
     try:
         return page.inner_text("body", timeout=2000)[:4000]
@@ -226,6 +238,10 @@ def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, ret
         btn, captcha = wait_for_apply(page, human_wait, out)
         if captcha:
             return None, "captcha"
+    if btn is None and _redirected_away(url, page.url):
+        # Himalayas sends a removed posting to /jobs, LatoJobs to a category page (2026-12-08): the posting is
+        # gone, not hidden behind a login. Saying "log in" here sent Brian to re-login while he already was.
+        return None, f"posting removed: {ats.host(url)} redirected to {page.url[:80]}"
     if btn is None:
         shot = _snapshot(page, url)
         return None, f"no Apply button found (page title: {_title(page)[:50]!r}, url: {page.url[:80]}, screenshot: {shot})"
@@ -274,6 +290,10 @@ def resolve_url(session, url: str, wait: float = 4.0, timeout: float = 12.0, ret
     shot = _snapshot(target, url) if stayed else ""
     if target is not page:
         target.close()
+    if stayed and here == "himalayas.app" and EASY_APPLY.search(text):
+        # micro1 & co. take the application inside Himalayas itself: a modal "Apply to <company>" with the
+        # company's screening questions. Brian IS logged in; there's just no filler for this modal yet.
+        return None, f"himalayas easy apply: the form is a Himalayas modal, no filler yet (screenshot: {shot})"
     if ats.is_login(dest) or LOGIN_TEXT.search(text):
         return None, f"login wall: log in to {here} first (screenshot: {shot or '-'})"
     if stayed:
@@ -294,6 +314,10 @@ def apply_result(conn, job_id: int, dest: str | None, note: str) -> str:
             url = conn.execute("SELECT url FROM jobs WHERE id=?", (job_id,)).fetchone()["url"]
             db.ask_user(conn, job_id, "captcha", f"Human check blocked this posting. Open it, solve the check by hand: {url}")
         return "PAUSED (human check: solve it by hand)"
+    if dest is None and note.startswith(("posting removed", "himalayas easy apply")):
+        reason = "posting removed" if note.startswith("posting removed") else "unsupported ATS: himalayas easy apply"
+        db.skip_job(conn, job_id, reason)
+        return f"SKIPPED ({note[:70]})"
     if dest is None:
         row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         review.log_failure(dict(row) if row else {"id": job_id}, "resolve", note)
@@ -305,6 +329,7 @@ def apply_result(conn, job_id: int, dest: str | None, note: str) -> str:
         conn.commit()
         return f"RETRY LATER (landed on {dest[:60]}, not a web page)"
     name = ats.detect(dest)
+    dest = ats.form_url(dest, name)
     conn.execute("UPDATE jobs SET apply_url=?, ats=?, note=NULL WHERE id=?", (dest, name, job_id))
     conn.execute("UPDATE jobs SET status='queued' WHERE id=? AND status='paused'", (job_id,))
     conn.execute("UPDATE pending_questions SET answered_at=?, answer='solved' WHERE job_id=? AND kind='captcha' AND answered_at IS NULL",
@@ -370,7 +395,7 @@ def main():
     jobs = conn.execute("SELECT id, board, title, company, url FROM jobs WHERE apply_url IS NULL AND board != 'getonbrd' AND "
                         "(? IS NULL OR board = ?) AND "
                         "(status='queued' OR (status='paused' AND id IN (SELECT job_id FROM pending_questions "
-                        "WHERE kind='captcha' AND answered_at IS NULL))) ORDER BY id LIMIT ?",
+                        "WHERE kind='captcha' AND answered_at IS NULL))) ORDER BY id DESC LIMIT ?",
                         (args.board, args.board, args.limit)).fetchall()
     if not jobs:
         print("Nothing to resolve (no queued postings without an apply link).")

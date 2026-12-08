@@ -17,7 +17,19 @@ def read_fields(page):
     return generic.read(page, CFG, suffix="/apply")
 
 
-fill = generic.fill
+# Lever's "custom pronouns" text box only appears after ticking the custom option; when the pronouns
+# checkbox already carries the answer, typing there fails on a hidden input and blocks the send
+# (CI&T, 2026-12-08). Drop it unless the custom option itself is being ticked.
+_CUSTOM_ONLY = {"customPronounsTextField": "customPronounsOption"}
+
+
+def fill(page, fields, answers):
+    answers = dict(answers)
+    for text_key, toggle in _CUSTOM_ONLY.items():
+        tog = answers.get(toggle)
+        if text_key in answers and not (tog and tog.value):
+            answers.pop(text_key)
+    return generic.fill(page, fields, answers)
 
 
 def submit_button(page):

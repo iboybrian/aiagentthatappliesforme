@@ -29,7 +29,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 from jobbot import answers, db, facts, llm, notify, resolve, resumes, review, scoring
-from jobbot.apply import best_resume
+from jobbot.apply import best_resume, requeue_newly_supported
 from jobbot.browser import start
 from jobbot.env import load_env
 from jobbot.fillers import FILLERS, MULTISTEP
@@ -176,6 +176,8 @@ def main() -> None:
     if not Path(facts.DEFAULT_PATH).exists():
         raise SystemExit(f"{facts.DEFAULT_PATH} not found.")
     facts_data = _with_learned(conn, facts.load())
+    if (n := requeue_newly_supported(conn)):
+        print(f"Re-queued {n} posting(s) whose ATS now has a filler.")
     try:
         client = llm.make_client()
     except llm.LLMError as e:

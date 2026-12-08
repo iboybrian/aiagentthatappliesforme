@@ -99,7 +99,11 @@ READ_JS = r"""
 """
 
 NEXT_SEL = 'form button[ng-click="nextSection()"]'
-APPLY_SEL = 'form button[ng-click="apply()"]'
+# Older postings use ng-click="apply()"; newer ones (2026-12, urrly / there-is-talent) render a plain
+# submit button reading "Enviar solicitud" / "Submit application" with no ng-click at all.
+APPLY_SEL = ('form button[ng-click="apply()"], '
+             'form button:has-text("Enviar solicitud"), form button:has-text("Submit application"), '
+             'form button:has-text("Submit Application")')
 
 
 def read_fields(page) -> list[Field]:

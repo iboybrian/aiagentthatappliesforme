@@ -4,7 +4,7 @@ import json
 import time
 from urllib.parse import quote
 
-from jobbot.sources.common import FLOOR_USD_MONTH, MAX_AGE_DAYS, TZ_OK, get_json, is_nearby, monthly_usd
+from jobbot.sources.common import FLOOR_USD_MONTH, MAX_AGE_DAYS, TZ_OK, get_json, monthly_usd
 from jobbot.tracks import match_tracks
 
 BOARD = "himalayas"
@@ -29,7 +29,10 @@ def eligibility(raw: dict, now: float | None = None) -> str | None:
     if raw.get("pubDate") and now - raw["pubDate"] > MAX_AGE_DAYS * 86400:
         return "older than 30 days"
     restr = raw.get("locationRestrictions") or []
-    if restr and not ({r.lower() for r in restr} & REGION_OK) and not any(is_nearby(r) for r in restr):
+    # No is_nearby() here (unlike other boards): Himalayas itself refuses the Apply button with "Location
+    # not eligible" when Guatemala isn't in the posting's list, so a "Mexico only" posting can't be applied
+    # to at all, whatever the company would accept. Seen on Ciena, Helpware, Talent Sam (2026-12-07).
+    if restr and not ({r.lower() for r in restr} & REGION_OK):
         return f"location: {', '.join(restr)[:60]} only"
     tz = raw.get("timezoneRestrictions") or []
     if tz and not any(int(round(t)) in TZ_OK for t in tz):

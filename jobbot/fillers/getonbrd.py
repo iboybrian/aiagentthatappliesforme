@@ -125,6 +125,10 @@ def run_through_preview(page, job: dict, facts: dict, resume_key: str, resume_fi
             return None, logged, asks  # reached preview, nothing sent yet - normal success
         return "already_applied: GetOnBrd already shows a sent application for this posting", logged, asks
 
+    if page.get_by_text("Ingresa con tu email", exact=False).count() or "/login" in page.url:
+        return ("not logged in to GetOnBrd: run `python -m jobbot.login https://www.getonbrd.com/login`, "
+                "log in by hand and close the window"), logged, asks
+
     if "step=basic" not in page.url and "step=questions" not in page.url:
         try:
             _click_next(page)  # screen 1 (experience) is prefilled; nothing to type

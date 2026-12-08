@@ -30,10 +30,14 @@ def test_himalayas_country_only_and_us_only_skipped():
     assert "location" in himalayas.eligibility(him(locationRestrictions=["Hungary"]), NOW)
 
 
-def test_himalayas_other_latam_country_kept():   # decision 2026-11-24: apply anyway
-    assert himalayas.eligibility(him(locationRestrictions=["Brazil"]), NOW) is None
-    assert himalayas.eligibility(him(locationRestrictions=["Mexico"]), NOW) is None
+def test_himalayas_other_latam_country_dropped():
+    # 2026-12-07: Himalayas itself blocks Apply ("Location not eligible") unless Guatemala is listed,
+    # so the 2026-11-24 "apply anyway to nearby LatAm" rule can't work on this board.
+    assert "location" in himalayas.eligibility(him(locationRestrictions=["Brazil"]), NOW)
+    assert "location" in himalayas.eligibility(him(locationRestrictions=["Mexico"]), NOW)
     assert "location" in himalayas.eligibility(him(locationRestrictions=["India"]), NOW)
+    assert himalayas.eligibility(him(locationRestrictions=["Mexico", "Guatemala"]), NOW) is None
+    assert himalayas.eligibility(him(locationRestrictions=["LATAM"]), NOW) is None
 
 
 def test_himalayas_timezone_expiry_age_pay():

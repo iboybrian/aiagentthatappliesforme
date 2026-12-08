@@ -37,3 +37,12 @@ def host(url: str | None) -> str:
 
 def is_login(url: str | None) -> bool:
     return host(url) in LOGIN_HOSTS or (host(url) == "github.com" and urlparse(url).path.startswith("/login"))
+
+
+def form_url(url: str, name: str | None) -> str:
+    """The page the filler expects. Breezy postings resolve to the job description
+    (<co>.breezy.hr/p/<id>-slug?utm...), but the form lives at .../p/<id>-slug/apply."""
+    if name == "breezy" and "/p/" in url:
+        base = url.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+        return base if base.endswith("/apply") else base + "/apply"
+    return url

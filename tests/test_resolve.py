@@ -274,3 +274,28 @@ def test_attach_picks_the_new_tab_even_right_after_closing_old_ones(server, sess
 def test_himalayas_ready_to_apply_window_is_passed(server, session):
     dest, note = resolve.resolve_url(session, server + "/modal", wait=0.2, timeout=8, retry_after=6)
     assert dest and dest.startswith("http://127.0.0.2:") and dest.endswith("/dest") and note == "clicked", (dest, note)
+
+
+def test_breezy_form_url_points_at_apply_page():
+    from jobbot import ats
+    assert ats.form_url("https://urrly.breezy.hr/p/52a8-ai-engineer?utm_source=himalayas.app", "breezy") == \
+        "https://urrly.breezy.hr/p/52a8-ai-engineer/apply"
+    assert ats.form_url("https://x.breezy.hr/p/abc/apply", "breezy") == "https://x.breezy.hr/p/abc/apply"
+    assert ats.form_url("https://job-boards.greenhouse.io/x/jobs/1?a=b", "greenhouse") == \
+        "https://job-boards.greenhouse.io/x/jobs/1?a=b"
+
+
+def test_redirected_away_means_posting_removed():
+    from jobbot.resolve import _redirected_away
+    assert _redirected_away("https://himalayas.app/companies/adoreal/jobs/automation-engineer-data?utm_source=api",
+                            "https://himalayas.app/jobs")
+    assert _redirected_away("https://www.latojobs.com/jobs/f39b9f3d-e52b-4bc9-b2c7-5249c00a7750",
+                            "https://www.latojobs.com/categories/data-science-ai?country=Paraguay#jobs")
+    assert not _redirected_away("https://himalayas.app/companies/micro1/jobs/procurement-clerk?utm_source=api",
+                                "https://himalayas.app/companies/micro1/jobs/procurement-clerk")
+
+
+def test_himalayas_easy_apply_modal_text():
+    from jobbot.resolve import EASY_APPLY
+    assert EASY_APPLY.search("Some job\nApply to micro1\nProcurement Clerk\nDuring micro1's interview")
+    assert not EASY_APPLY.search("Apply now to join our team")
