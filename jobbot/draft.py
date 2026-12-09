@@ -62,8 +62,13 @@ def _with_learned(conn, facts_data: dict) -> dict:
 def _ask_pending(conn, job, asks: list[tuple[str, str | None]], out) -> None:
     """One pending_questions row + one Telegram message per still-missing field. Reply to it to teach the bot."""
     for label, reason in asks:
+        # never ask twice for the same field on the same posting: the old code created a new row each
+        # run, which is how one question became three and left the job paused for days (2542, 2026-12-08)
+        if conn.execute("SELECT 1 FROM pending_questions WHERE job_id=? AND trim(field_label)=? "
+                       "AND answered_at IS NULL", (job["id"], label.strip())).fetchone():
+            continue
         pending_id = db.ask_user(conn, job["id"], "missing_fact", f"{reason} ({label})" if reason else label,
-                                 field_label=label)
+                                field_label=label)
         text = (f"<b>Necesito tu respuesta</b>\n{job['title']} - {job.get('company') or ''}\n\n"
                 f"<b>{label}</b>\n{reason or ''}\n\nResponde este mensaje con tu respuesta y la uso de ahora en adelante.")
         result = notify.send_message(text)

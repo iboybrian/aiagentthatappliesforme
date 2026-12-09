@@ -67,6 +67,8 @@ def location_ok(text: str) -> bool:
 
 def eligibility(raw: dict, now: float | None = None) -> str | None:
     now = now or time.time()
+    if re.search(r"\b(intern|internship|pasant[ií]a|est[aá]gio|estagi[aá]ri[oa]|trainee)\b", raw.get("title") or "", re.I):
+        return "internship"
     if raw.get("published") and now - raw["published"] > MAX_AGE_DAYS * 86400:
         return "older than 30 days"
     loc = raw.get("location") or ""

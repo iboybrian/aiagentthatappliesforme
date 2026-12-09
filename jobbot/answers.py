@@ -48,6 +48,7 @@ LOCATION_Q = re.compile(r"\b(current )?(location|region|province|state|city|coun
                         r"where (are you|do you) (currently )?(based|live|located|reside)", re.I)
 LOCATION_ESCAPE = re.compile(r"\b(other|outside|international|abroad|anywhere|worldwide|remote|rest of|none|"
                              r"latin america|latam|americas|central america|north america)\b", re.I)
+INCLUDES_ME = re.compile(r"\b(latam|latin america|latinoam[eé]rica|central america|centroam[eé]rica|guatemala)\b", re.I)
 SPONSORSHIP = re.compile(r"sponsor", re.I)
 CURRENT_SALARY = re.compile(r"\b(current|recent|previous|last|present)\b.{0,30}\b(salary|pay|compensation)", re.I)
 SALARY = re.compile(r"salary|compensation|pay expectation|rate expectation|desired (pay|rate)|expected (pay|rate)|"
@@ -472,6 +473,10 @@ def plan(fields: list[Field], facts: dict, job: dict, resume_file: str | None = 
     authorized = authorized_places(facts)
     for f in fields:
         place = place_of(f.label, WORK_AUTH) or place_of(f.label, RESIDENCE)
+        # "Are you based in LATAM and able to work US hours?" names the US only for the schedule: a region
+        # that includes Guatemala is never a knockout (found on Power Digital, 2026-12-08).
+        if place and INCLUDES_ME.search(f.label):
+            place = None
         if place and place not in authorized:
             return Plan(answers, knockout=f"form requires being authorized or based in {place}: {f.label[:80]}")
         if outside_location_list(f, facts):
